@@ -58,8 +58,8 @@ enum NightStacker {
             let db = difference(b, reference, scale: scale, context: context)
             let d0 = difference(frame, reference, scale: scale, context: context)
             let best = da <= db ? (a, da) : (b, db)
-            // A frame that matches badly even after lining up (someone walked through) is left out.
-            if best.1 <= d0 * 1.05 + 0.002, best.1 < 0.12 { aligned.append(best.0) }
+            // A frame that lines up worse than it started (someone walked through) is left out.
+            if best.1 <= d0 * 1.05 + 0.002 { aligned.append(best.0) }
         }
         guard aligned.count > 1 else { return reference }
         var sum = aligned[0]
@@ -96,7 +96,7 @@ enum NightStacker {
         return CGVector(dx: t.tx, dy: t.ty)
     }
 
-    /// Mean absolute difference of two images, 0...1, measured small.
+    /// Mean absolute difference of two images in linear light, 0...1.
     static func difference(_ a: CIImage, _ b: CIImage, scale: CGFloat, context: CIContext) -> Double {
         let diff = CIFilter.differenceBlendMode()
         diff.inputImage = a
@@ -108,7 +108,7 @@ enum NightStacker {
         guard let pixel = avg.outputImage else { return 1 }
         var rgba = [UInt8](repeating: 0, count: 4)
         context.render(pixel, toBitmap: &rgba, rowBytes: 4, bounds: CGRect(origin: pixel.extent.origin, size: CGSize(width: 1, height: 1)),
-                       format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+                       format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.linearSRGB))
         return (Double(rgba[0]) + Double(rgba[1]) + Double(rgba[2])) / 3 / 255
     }
 }
