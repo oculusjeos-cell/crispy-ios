@@ -1,0 +1,62 @@
+name: Crispy
+options:
+  minimumXcodeGenVersion: 2.49.0
+  deploymentTarget:
+    iOS: '26.0'
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    SWIFT_STRICT_CONCURRENCY: minimal
+    MARKETING_VERSION: '1.0'
+    CURRENT_PROJECT_VERSION: '1'
+    CRISPY_BUNDLE_ID: com.crispy.camera
+targets:
+  Crispy:
+    type: application
+    platform: iOS
+    sources:
+      - path: Crispy
+        excludes: [Info.plist]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(CRISPY_BUNDLE_ID)
+        PRODUCT_NAME: Crispy
+        INFOPLIST_FILE: Crispy/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: '1'
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+  CrispyTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: Crispy
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.crispy.camera.tests
+  CrispyUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: Crispy
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.crispy.camera.uitests
+        TEST_TARGET_NAME: Crispy
+schemes:
+  Crispy:
+    build:
+      targets:
+        Crispy: all
+    test:
+      config: Debug
+      targets:
+        - CrispyTests
+        - CrispyUITests
