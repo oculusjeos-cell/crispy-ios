@@ -118,4 +118,43 @@ final class SmartSceneTests: XCTestCase {
         XCTAssertTrue(CameraSettings.best.smart)
         XCTAssertEqual(SmartScene.night.maxLift, 0.3)
     }
+
+    /// A textured picture with noise, shifted by whole pixels.
+    private func noisyFrame(width: Int, height: Int, shiftX: Int, shiftY: Int, seed: UInt64, noise: Bool = true) -> CIImage {
+        var rng = seed
+        func next() -> Int {
+            rng = rng &* 6364136223846793005 &+ 1442695040888963407
+            return Int((rng >> 33) % 61) - 30
+        }
+        var px = [UInt8](repeating: 255, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let sx = x - shiftX, sy = y - shiftY
+                // Blocks and a gradient give the aligner something to lock on to.
+                var v = ((sx / 23 + sy / 17) % 2 == 0 ? 60 : 170) + (sx * 40 / width)
+                if (sx - 200) * (sx - 200) + (sy - 150) * (sy - 150) < 900 { v = 240 }
+                v = min(255, max(0, v + (noise ? next() : 0)))
+                let i = (y * width + x) * 4
+                px[i] = UInt8(v); px[i + 1] = UInt8(v); px[i + 2] = UInt8(v)
+            }
+        }
+        return CIImage(bitmapData: Data(px), bytesPerRow: width * 4, size: CGSize(width: width, height: height),
+                       format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+    }
+
+    func testNightStackAlignsAndCutsNoise() {
+        let w = 400, h = 300
+        let context = RawDeveloper.sharedContext
+        let shifts = [(0, 0), (5, -3), (-4, 2), (3, 4), (-2, -5)]
+        let frames = shifts.enumerated().map { i, s in noisyFrame(width: w, height: h, shiftX: s.0, shiftY: s.1, seed: UInt64(i + 1)) }
+        let stacked = NightStacker.stack(frames, context: context)
+        XCTAssertEqual(stacked.extent, frames[2].extent)
+        // The middle frame (shift -4, 2) is the reference. Compare with a clean copy at that spot, ignoring edges.
+        let inner = CGRect(x: 20, y: 20, width: w - 40, height: h - 40)
+        let truth = noisyFrame(width: w, height: h, shiftX: -4, shiftY: 2, seed: 0, noise: false).cropped(to: inner)
+        let single = NightStacker.difference(frames[2].cropped(to: inner), truth, scale: 1, context: context)
+        let afterStack = NightStacker.difference(stacked.cropped(to: inner), truth, scale: 1, context: context)
+        XCTAssertLessThan(afterStack, single * 0.8, "stacked frames line up and noise drops (single \(single), stacked \(afterStack))")
+        XCTAssertEqual(NightStacker.frameCount(sensorRAW: true), 8)
+    }
 }

@@ -86,6 +86,9 @@ jobs:
             -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/UI.xcresult \
             -only-testing:CrispyUITests -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 300 \
-            CODE_SIGNING_ALLOWED=NO test-without-building 2>&1 \
-            | grep -vE "^\s*$|IDELaunchReport|DVTDeviceOperation" | tail -400
-          exit ${PIPESTATUS[0]}
+            CODE_SIGNING_ALLOWED=NO test-without-building > "$RUNNER_TEMP/ui.log" 2>&1 && status=0 || status=$?
+          echo "::group::Failures"
+          grep -nE "error: -\[|: error:|Assertion Failure|XCTAssert|failed \(|Failed to" "$RUNNER_TEMP/ui.log" | head -60 || true
+          echo "::endgroup::"
+          grep -vE "^\s*$|IDELaunchReport|DVTDeviceOperation" "$RUNNER_TEMP/ui.log" | tail -400
+          exit $status
