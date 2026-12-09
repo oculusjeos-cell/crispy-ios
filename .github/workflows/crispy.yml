@@ -87,5 +87,5 @@ jobs:
             -only-testing:CrispyUITests -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 300 \
             CODE_SIGNING_ALLOWED=NO test-without-building 2>&1 \
-            | grep -E "Test Case|error|failed|passed|\*\*" | tail -80
+            | grep -vE "^\s*$|IDELaunchReport|DVTDeviceOperation" | tail -400
           exit ${PIPESTATUS[0]}

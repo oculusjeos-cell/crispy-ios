@@ -54,8 +54,10 @@ final class CrispyUITests: XCTestCase {
         XCTAssertTrue(app.buttons["finish.gloss"].waitForExistence(timeout: 5))
         app.buttons["finish.gloss"].tap()
         app.buttons["tool.size"].tap()
-        XCTAssertTrue(app.buttons["1:64"].waitForExistence(timeout: 5))
-        app.buttons["1:64"].tap()
+        let scale = app.buttons["size.1:64"]
+        if !scale.waitForExistence(timeout: 5) { print("HIERARCHY\n" + app.debugDescription) }
+        XCTAssertTrue(scale.exists)
+        scale.tap()
         app.buttons["tool.size"].tap()
 
         app.buttons["shareButton"].tap()

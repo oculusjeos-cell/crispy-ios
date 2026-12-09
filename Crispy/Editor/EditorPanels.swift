@@ -147,6 +147,7 @@ struct EditorPanel: View {
                 .background(Capsule().fill(selected ? Theme.accent : Color.white.opacity(0.08)))
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("size.\(title)")
     }
 
     // MARK: Cut
