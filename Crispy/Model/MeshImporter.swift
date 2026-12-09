@@ -43,7 +43,7 @@ enum MeshImporter {
             }
             let uvs = attribute2(mesh, MDLVertexAttributeTextureCoordinate)
             var indices: [UInt32] = []
-            for case let submesh as MDLSubmesh in mesh.submeshes ?? [] where submesh.geometryType == .triangles {
+            for submesh in (mesh.submeshes as? [MDLSubmesh]) ?? [] where submesh.geometryType == .triangles {
                 let buffer = submesh.indexBuffer(asIndexType: .uInt32)
                 let map = buffer.map()
                 let pointer = map.bytes.bindMemory(to: UInt32.self, capacity: submesh.indexCount)

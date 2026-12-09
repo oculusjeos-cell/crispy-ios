@@ -191,8 +191,9 @@ struct TextureSampler {
     private let pixels: [UInt8]
 
     init?(_ image: CGImage) {
-        width = image.width
-        height = image.height
+        let width = image.width, height = image.height
+        self.width = width
+        self.height = height
         guard width > 0, height > 0 else { return nil }
         var buffer = [UInt8](repeating: 0, count: width * height * 4)
         let ok = buffer.withUnsafeMutableBytes { raw -> Bool in

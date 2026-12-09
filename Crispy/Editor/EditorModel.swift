@@ -55,13 +55,13 @@ final class EditorModel: ObservableObject {
 
     func load() {
         guard base == nil else { return }
-        let scan = self.scan, store = self.store
+        let isSample = scan.isSample, url = store.modelURL(for: scan)
         isWorking = true
         Task {
             do {
                 let model = try await Task.detached(priority: .userInitiated) { () -> CrispyModel in
-                    if scan.isSample { return SampleModels.coupe() }
-                    return MeshOps.grounded(try MeshImporter.load(usdz: store.modelURL(for: scan)))
+                    if isSample { return SampleModels.coupe() }
+                    return MeshOps.grounded(try MeshImporter.load(usdz: url))
                 }.value
                 base = model
                 rebuild(immediately: true)

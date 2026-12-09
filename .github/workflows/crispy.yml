@@ -52,18 +52,21 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -project Crispy.xcodeproj -scheme Crispy -configuration Release -destination 'generic/platform=iOS' \
-            -derivedDataPath DerivedData/device CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build -quiet 2>&1 \
-            | grep -E "error:|warning: .*deprecated" | sort -u | head -80 || true
-          test -d DerivedData/device/Build/Products/Release-iphoneos/Crispy.app
+            -derivedDataPath DerivedData/device CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build -quiet \
+            > "$RUNNER_TEMP/device.log" 2>&1 && status=0 || status=$?
+          grep -E "error:" "$RUNNER_TEMP/device.log" | sort -u | head -80 || true
+          exit $status
       - name: Build for testing
+        if: ${{ !cancelled() }}
         env:
           SIMULATOR: ${{ steps.simulator.outputs.udid }}
         run: |
           set -euo pipefail
           xcodebuild -project Crispy.xcodeproj -scheme Crispy -destination "platform=iOS Simulator,id=$SIMULATOR" \
             -derivedDataPath DerivedData/simulator CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
-            build-for-testing -quiet 2>&1 | grep -E "error:" | sort -u | head -80 || true
-          test -d DerivedData/simulator/Build/Products/Debug-iphonesimulator/Crispy.app
+            build-for-testing -quiet > "$RUNNER_TEMP/sim.log" 2>&1 && status=0 || status=$?
+          grep -E "error:" "$RUNNER_TEMP/sim.log" | sort -u | head -80 || true
+          [ $status -eq 0 ] || exit $status
           xcrun simctl bootstatus "$SIMULATOR" -b
       - name: Unit tests
         env:

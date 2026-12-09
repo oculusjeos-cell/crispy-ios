@@ -4,7 +4,7 @@ import RealityKit
 #endif
 
 enum CaptureSupport {
-    static var isSupported: Bool {
+    @MainActor static var isSupported: Bool {
         #if targetEnvironment(simulator)
         false
         #else

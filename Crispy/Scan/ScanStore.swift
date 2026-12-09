@@ -32,15 +32,6 @@ struct Scan: Codable, Identifiable, Hashable {
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
-extension ScanEdits: Hashable {
-    static func == (a: ScanEdits, b: ScanEdits) -> Bool {
-        a.paint == b.paint && a.finish == b.finish && a.scale == b.scale && a.yawDegrees == b.yawDegrees
-            && a.crop == b.crop && a.labels == b.labels
-    }
-
-    func hash(into hasher: inout Hasher) { hasher.combine(scale); hasher.combine(yawDegrees) }
-}
-
 /// Scans live in Documents/Scans/<id>/ with scan.json, Images/, Checkpoint/, model.usdz and thumbnail.jpg.
 @MainActor
 final class ScanStore: ObservableObject {
