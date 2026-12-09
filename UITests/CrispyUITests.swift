@@ -36,7 +36,7 @@ final class CrispyUITests: XCTestCase {
         timer.tap(); timer.tap(); timer.tap()
 
         app.buttons["cameraSettings"].tap()
-        XCTAssertTrue(app.switches["Keep a RAW copy"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.switches["Smart scenes"].waitForExistence(timeout: 5))
         let restore = app.buttons["restoreBest"]
         var swipes = 0
         while !(restore.exists && restore.isHittable) && swipes < 8 {
