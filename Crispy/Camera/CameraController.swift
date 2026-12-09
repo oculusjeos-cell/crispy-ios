@@ -34,6 +34,8 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
     @Published private(set) var isCapturing = false
     /// Shots still being developed and saved in the background.
     @Published private(set) var developing = 0
+    /// Night shot progress, 0...1, while frames are being taken.
+    @Published private(set) var nightProgress: Double?
     @Published private(set) var lastThumbnail: UIImage?
     @Published private(set) var histogram: [Float] = Array(repeating: 0, count: 48)
     /// Focus peaking and zebra stripes, drawn over the viewfinder.
@@ -118,6 +120,24 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
     private var frameCounter = 0
     private var pending: [Int64: (PhotoFormat, Look, Bool, SmartScene)] = [:]
     private let pendingLock = NSLock()
+    private var nightJobs: [Int64: NightJob] = [:]
+
+    /// One night shot: several frames taken one after another, then stacked.
+    final class NightJob {
+        let look: Look
+        let keepRAW: Bool
+        let count: Int
+        let settings: CameraSettings
+        var captured = 0
+        var frames: [Data] = []
+        var finished = 0
+        init(look: Look, keepRAW: Bool, count: Int, settings: CameraSettings) {
+            self.look = look
+            self.keepRAW = keepRAW
+            self.count = count
+            self.settings = settings
+        }
+    }
     /// Exposure the lock was taken at; dragging while locked moves away from it.
     private var lockBase: (iso: Float, duration: CMTime)?
     private var lockedBias: Float = 0
@@ -736,6 +756,10 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
         let look = self.look, settings = self.settings
         let scene = settings.smart && !manualExposure && !manualWhiteBalance ? self.scene : .general
         let angle = Self.captureAngle(for: UIDevice.current.orientation)
+        if scene == .night && settings.format == .crispy {
+            captureNight(look: look, settings: settings, angle: angle)
+            return
+        }
         sessionQueue.async {
             let photoSettings = self.photoSettings(for: settings)
             if let connection = self.photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(angle) {
@@ -746,6 +770,31 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
             self.pendingLock.unlock()
             self.photoOutput.capturePhoto(with: photoSettings, delegate: self)
         }
+    }
+
+    private func captureNight(look: Look, settings: CameraSettings, angle: CGFloat) {
+        nightProgress = 0
+        sessionQueue.async {
+            let hasBayer = self.photoOutput.availableRawPhotoPixelFormatTypes.contains { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }
+            var frameSettings = settings
+            frameSettings.format = hasBayer ? .bayerRAW : .crispy
+            frameSettings.flash = .off
+            let job = NightJob(look: look, keepRAW: settings.keepRAW,
+                               count: NightStacker.frameCount(sensorRAW: hasBayer), settings: frameSettings)
+            if let connection = self.photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(angle) {
+                connection.videoRotationAngle = angle
+            }
+            self.captureNightFrame(job)
+        }
+    }
+
+    /// Takes the next frame of a night shot. Session queue only.
+    private func captureNightFrame(_ job: NightJob) {
+        let frame = photoSettings(for: job.settings)
+        pendingLock.lock()
+        nightJobs[frame.uniqueID] = job
+        pendingLock.unlock()
+        photoOutput.capturePhoto(with: frame, delegate: self)
     }
 
     /// Builds capture settings, falling back to a processed HEIF when a RAW format isn't available.
@@ -872,13 +921,82 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
 
     /// The sensor is done: free the shutter for the next shot while this one finishes in the background.
     func photoOutput(_ output: AVCapturePhotoOutput, didCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
-        DispatchQueue.main.async { self.isCapturing = false }
+        pendingLock.lock()
+        let job = nightJobs[resolvedSettings.uniqueID]
+        if let job { job.captured += 1 }
+        pendingLock.unlock()
+        guard let job else {
+            DispatchQueue.main.async { self.isCapturing = false }
+            return
+        }
+        let progress = Double(job.captured) / Double(job.count)
+        if job.captured < job.count {
+            DispatchQueue.main.async { self.nightProgress = progress }
+            sessionQueue.async { self.captureNightFrame(job) }
+        } else {
+            DispatchQueue.main.async {
+                self.nightProgress = nil
+                self.isCapturing = false
+            }
+        }
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
+                     error: Error?) {
+        guard error != nil else { return }
+        DispatchQueue.main.async {
+            if self.nightProgress != nil {
+                self.nightProgress = nil
+                self.toast = "Night shot was interrupted. Try again."
+            }
+            self.isCapturing = false
+        }
+    }
+
+    /// Collects night frames; when the last one arrives, stacks and saves them in the background.
+    private func receiveNightFrame(_ job: NightJob, data: Data?) {
+        pendingLock.lock()
+        if let data { job.frames.append(data) }
+        job.finished += 1
+        let first = job.finished == 1
+        let done = job.finished == job.count
+        let frames = done ? job.frames : []
+        pendingLock.unlock()
+        if first, let data, let quick = RawDeveloper.thumbnail(data, fast: true) {
+            DispatchQueue.main.async { self.lastThumbnail = UIImage(cgImage: quick) }
+        }
+        guard done else { return }
+        guard !frames.isEmpty else {
+            DispatchQueue.main.async { self.toast = "That night shot didn't come through. Try again." }
+            return
+        }
+        DispatchQueue.main.async { self.developing += 1 }
+        developQueue.async {
+            defer { DispatchQueue.main.async { self.developing = max(0, self.developing - 1) } }
+            do {
+                let heic = try autoreleasepool { try NightStacker.develop(frames, look: job.look) }
+                if let thumb = RawDeveloper.thumbnail(heic, fast: true) {
+                    DispatchQueue.main.async { self.lastThumbnail = UIImage(cgImage: thumb) }
+                }
+                let middle = frames[frames.count / 2]
+                PhotoSaver.save(heic, type: nil, raw: job.keepRAW ? middle : nil) { error in
+                    if let error { DispatchQueue.main.async { self.toast = error } }
+                }
+            } catch {
+                DispatchQueue.main.async { self.toast = "Couldn't develop that night shot." }
+            }
+        }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         pendingLock.lock()
         let job = pending.removeValue(forKey: photo.resolvedSettings.uniqueID)
+        let night = nightJobs.removeValue(forKey: photo.resolvedSettings.uniqueID)
         pendingLock.unlock()
+        if let night {
+            receiveNightFrame(night, data: error == nil ? photo.fileDataRepresentation() : nil)
+            return
+        }
         let (format, look, keepRAW, scene) = job ?? (PhotoFormat.crispy, Look.natural, false, SmartScene.general)
         guard error == nil, let data = photo.fileDataRepresentation() else {
             finishCapture(thumbnail: nil, message: "That shot didn't come through. Try again.")

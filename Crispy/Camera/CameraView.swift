@@ -199,6 +199,11 @@ struct CameraView: View {
                     .transition(.scale(scale: 0.8).combined(with: .opacity))
                     .allowsHitTesting(false)
             }
+            if let progress = camera.nightProgress {
+                NightHoldView(progress: progress)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                    .allowsHitTesting(false)
+            }
             if let countdown {
                 Text("\(countdown)")
                     .font(.system(size: 120, weight: .heavy, design: .rounded))
@@ -888,5 +893,34 @@ struct SmartBadge: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("smartBadge")
         .accessibilityLabel(on ? "Smart scene: \(scene.title)" : "Smart scenes off")
+    }
+}
+
+/// Shown while a night shot takes its frames.
+struct NightHoldView: View {
+    var progress: Double
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ZStack {
+                Circle().stroke(Color.white.opacity(0.2), lineWidth: 4)
+                Circle()
+                    .trim(from: 0, to: max(0.04, progress))
+                    .stroke(Theme.accent, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(.easeOut(duration: 0.25), value: progress)
+                Image(systemName: "moon.stars.fill")
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(Theme.accent)
+            }
+            .frame(width: 70, height: 70)
+            Text("HOLD STILL")
+                .font(Theme.caps(12))
+                .tracking(1.4)
+                .foregroundStyle(.white)
+        }
+        .padding(18)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.black.opacity(0.45)))
+        .accessibilityIdentifier("nightHold")
     }
 }
