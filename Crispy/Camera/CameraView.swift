@@ -218,6 +218,7 @@ struct CameraView: View {
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
             .stroke(camera.isRecording ? Color.red.opacity(0.9) : .clear, lineWidth: 2))
         .padding(.horizontal, 6)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("viewfinder")
     }
 
