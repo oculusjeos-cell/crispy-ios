@@ -51,19 +51,25 @@ struct CoverageRingView: View {
     var body: some View {
         Canvas { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
-            let radius = min(size.width, size.height) / 2 - 6
-            let count = ring.bins.count
+            let radius: CGFloat = min(size.width, size.height) / 2 - 6
+            let count: Int = ring.bins.count
+            let full: Double = 2 * Double.pi
+            let lit = GraphicsContext.Shading.color(Theme.accent)
+            let unlit = GraphicsContext.Shading.color(Color.white.opacity(0.18))
+            let style = StrokeStyle(lineWidth: 7, lineCap: .round)
             for (i, covered) in ring.bins.enumerated() {
-                let start = Double(i) / Double(count) * 2 * .pi - .pi / 2
-                let end = Double(i + 1) / Double(count) * 2 * .pi - .pi / 2
+                let start: Double = Double(i) / Double(count) * full - Double.pi / 2
+                let end: Double = Double(i + 1) / Double(count) * full - Double.pi / 2
                 var path = Path()
-                path.addArc(center: center, radius: radius, startAngle: .radians(start + 0.03),
-                            endAngle: .radians(end - 0.03), clockwise: false)
-                context.stroke(path, with: .color(covered ? Theme.accent : .white.opacity(0.18)),
-                               style: StrokeStyle(lineWidth: 7, lineCap: .round))
+                path.addArc(center: center, radius: radius, startAngle: Angle.radians(start + 0.03),
+                            endAngle: Angle.radians(end - 0.03), clockwise: false)
+                context.stroke(path, with: covered ? lit : unlit, style: style)
             }
-            let a = Double(CoverageRing.bin(for: heading, count: count)) / Double(count) * 2 * .pi - .pi / 2
-            let dot = CGPoint(x: center.x + cos(a) * radius, y: center.y + sin(a) * radius)
+            let bin: Int = CoverageRing.bin(for: heading, count: count)
+            let a: Double = Double(bin) / Double(count) * full - Double.pi / 2
+            let dx: CGFloat = CGFloat(cos(a)) * radius
+            let dy: CGFloat = CGFloat(sin(a)) * radius
+            let dot = CGPoint(x: center.x + dx, y: center.y + dy)
             context.fill(Path(ellipseIn: CGRect(x: dot.x - 7, y: dot.y - 7, width: 14, height: 14)), with: .color(.white))
         }
     }

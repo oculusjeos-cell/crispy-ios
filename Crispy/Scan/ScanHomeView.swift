@@ -14,7 +14,7 @@ enum ScanRoute: Identifiable {
 
 struct ScanHomeView: View {
     @ObservedObject var store: ScanStore
-    var onPhoto: () -> Void
+    var onCamera: (CameraMode) -> Void
 
     @State private var route: ScanRoute?
     @State private var toast: String?
@@ -43,7 +43,7 @@ struct ScanHomeView: View {
                 .padding(.top, 12)
                 .padding(.bottom, 20)
             }
-            ModeSwitch(isScan: true, onPhoto: onPhoto, onScan: {})
+            ModeSwitch(selected: .scan) { tab in if let mode = tab.cameraMode { onCamera(mode) } }
                 .padding(.vertical, 10)
         }
         .background(Theme.background.ignoresSafeArea())

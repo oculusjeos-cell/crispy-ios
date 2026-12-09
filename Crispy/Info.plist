@@ -26,6 +26,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Crispy uses the camera to take photos and to scan things in 3D.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Crispy records sound with your videos.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Crispy saves your photos to your library.</string>
 	<key>UIApplicationSceneManifest</key>

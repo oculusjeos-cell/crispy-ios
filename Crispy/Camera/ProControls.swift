@@ -17,7 +17,7 @@ struct ProControlsBar: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 chip(.iso, title: "ISO", value: "\(Int(camera.iso.rounded()))", manual: camera.manualExposure)
                 chip(.shutter, title: "Shutter", value: ExposureFormat.shutter(camera.shutter), manual: camera.manualExposure)
                 chip(.exposure, title: "EV", value: ExposureFormat.bias(camera.bias), manual: camera.bias != 0)
@@ -25,6 +25,8 @@ struct ProControlsBar: View {
                      manual: camera.manualFocus)
                 chip(.whiteBalance, title: "WB", value: camera.manualWhiteBalance ? "\(Int(camera.temperature / 100) * 100)K" : "AWB",
                      manual: camera.manualWhiteBalance)
+                chip(.tint, title: "Tint", value: camera.manualWhiteBalance ? String(format: "%+.0f", camera.tint) : "A",
+                     manual: camera.manualWhiteBalance && abs(camera.tint) >= 0.5)
             }
             .padding(.horizontal, 10)
 
@@ -85,6 +87,10 @@ struct ProControlsBar: View {
             case .whiteBalance:
                 RulerDial(value: Double(camera.temperature), range: 2500...9000, ticks: 65, snap: 100) {
                     camera.setTemperature(Float($0))
+                }
+            case .tint:
+                RulerDial(value: Double(camera.tint), range: -150...150, ticks: 60, snap: 1) {
+                    camera.setTint(Float($0))
                 }
             }
             Button {
@@ -166,30 +172,95 @@ struct RulerDial: View {
         .clipShape(Capsule())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Dial")
+        .accessibilityValue(String(format: "%.2f", current))
+        .accessibilityAdjustableAction { direction in
+            let delta = direction == .increment ? perTick : -perTick
+            let next = min(max(current + delta, range.lowerBound), range.upperBound)
+            onChange(next)
+        }
         .accessibilityIdentifier("ruler")
     }
 }
 
 struct CameraSettingsView: View {
     @ObservedObject var camera: CameraController
-    @AppStorage("camera.grid") private var showGrid = true
-    @AppStorage("camera.level") private var showLevel = true
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Toggle("Keep a RAW copy", isOn: $camera.keepRAW)
-                    Toggle("Pure sensor RAW", isOn: $camera.pureSensor)
+                    Picker("Format", selection: $camera.settings.format) {
+                        ForEach(PhotoFormat.allCases) { Text($0.title).tag($0) }
+                    }
+                    if camera.settings.format == .crispy {
+                        Picker("Look", selection: $camera.look) {
+                            ForEach(Look.allCases) { Text($0.title).tag($0) }
+                        }
+                        Toggle("Keep a RAW copy", isOn: $camera.settings.keepRAW)
+                    }
+                    Picker("Resolution", selection: $camera.settings.megapixels) {
+                        Text("Max").tag(0)
+                        ForEach(camera.megapixelOptions.reversed(), id: \.self) { Text("\($0) MP").tag($0) }
+                    }
+                    if camera.settings.format.isProcessedByApple {
+                        Picker("Processing", selection: $camera.settings.processing) {
+                            ForEach(Processing.allCases) { Text($0.title).tag($0) }
+                        }
+                    }
+                    Toggle("Zero shutter lag", isOn: $camera.settings.zeroShutterLag)
                 } header: {
-                    Text("Capture")
+                    Text("Photo")
                 } footer: {
-                    Text("Crispy shoots RAW and develops it with Apple's smoothing, over sharpening and HDR tone mapping turned off. Pure sensor RAW skips multi frame merging too: the most natural look in good light, 12 MP.")
+                    Text(camera.settings.format.detail)
                 }
+
+                Section {
+                    Picker("Resolution", selection: $camera.settings.videoResolution) {
+                        ForEach(VideoResolution.allCases) { Text($0.title).tag($0) }
+                    }
+                    Picker("Frame rate", selection: $camera.settings.frameRate) {
+                        ForEach(CameraSettings.frameRates, id: \.self) { Text("\($0) fps").tag($0) }
+                    }
+                    Picker("Color", selection: $camera.settings.videoColor) {
+                        ForEach(VideoColor.allCases) { Text($0.title).tag($0) }
+                    }
+                    Picker("Codec", selection: $camera.settings.codec) {
+                        ForEach(VideoCodec.allCases) { Text($0.title).tag($0) }
+                    }
+                    Picker("Stabilization", selection: $camera.settings.stabilization) {
+                        ForEach(Stabilization.allCases) { Text($0.title).tag($0) }
+                    }
+                    Toggle("Record sound", isOn: $camera.settings.recordAudio)
+                } header: {
+                    Text("Video")
+                } footer: {
+                    Text("If the camera can't do a combination (like 4K at 240 fps), Crispy picks the closest one it can.")
+                }
+
                 Section("Viewfinder") {
-                    Toggle("Grid", isOn: $showGrid)
-                    Toggle("Level", isOn: $showLevel)
+                    Toggle("Grid", isOn: $camera.settings.grid)
+                    Toggle("Level", isOn: $camera.settings.level)
+                    Toggle("Histogram in Pro", isOn: $camera.settings.histogram)
+                    Toggle("Focus peaking", isOn: $camera.settings.peaking)
+                    Toggle("Highlight zebras", isOn: $camera.settings.zebras)
+                    Toggle("Mirror front camera", isOn: $camera.settings.mirrorFront)
+                }
+
+                Section {
+                    Button("Restore best quality settings") {
+                        let keep = camera.settings
+                        var best = CameraSettings.best
+                        best.grid = keep.grid
+                        best.level = keep.level
+                        best.histogram = keep.histogram
+                        camera.settings = best
+                        camera.resetAll()
+                        camera.toast = "Best quality settings restored"
+                    }
+                    .accessibilityIdentifier("restoreBest")
+                } footer: {
+                    Text("Tap to focus. Press and hold to lock focus and exposure. Drag up or down to brighten or darken. Pinch to zoom.")
                 }
             }
             .navigationTitle("Camera")
