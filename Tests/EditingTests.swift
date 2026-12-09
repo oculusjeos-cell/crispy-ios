@@ -244,7 +244,7 @@ final class EditingTests: XCTestCase {
         let model = MeshTools.subdivide(body())
         let engine = SculptEngine(model: model)
         let center = engine.beginTransform(triangles: [0, 1, 2, 3])
-        engine.applyTransform { $0 + SIMD3(0, 1, 0) }
+        engine.applyTransform { $0 + SIMD3(0, 2, 0) }
         engine.endTransform()
         var moved = model
         engine.mesh.write(to: &moved)

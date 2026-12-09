@@ -74,9 +74,12 @@ jobs:
         run: |
           xcodebuild -project Crispy.xcodeproj -scheme Crispy -destination "platform=iOS Simulator,id=$SIMULATOR" \
             -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/Unit.xcresult \
-            -only-testing:CrispyTests -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test-without-building 2>&1 \
-            | grep -E "Test Case|error|failed|passed|\*\*" | grep -v "^$" | tail -80
-          exit ${PIPESTATUS[0]}
+            -only-testing:CrispyTests -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test-without-building \
+            > "$RUNNER_TEMP/unit.log" 2>&1 && status=0 || status=$?
+          grep -E "Test Case|error|failed|passed|\*\*" "$RUNNER_TEMP/unit.log" | grep -v "^$" | tail -80
+          echo "---- failures ----"
+          grep -E "error: |failed \(" "$RUNNER_TEMP/unit.log" | head -40 || true
+          exit $status
       - name: UI tests
         if: ${{ !cancelled() }}
         env:
