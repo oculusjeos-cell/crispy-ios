@@ -73,6 +73,12 @@ final class ScanStore: ObservableObject {
     func checkpointFolder(for scan: Scan) -> URL { folder(for: scan).appendingPathComponent("Checkpoint", isDirectory: true) }
     func modelURL(for scan: Scan) -> URL { folder(for: scan).appendingPathComponent("model.usdz") }
     func thumbnailURL(for scan: Scan) -> URL { folder(for: scan).appendingPathComponent("thumbnail.jpg") }
+    /// The quick model built straight from the LiDAR mesh, kept as a fallback for the photo build.
+    func lidarModelURL(for scan: Scan) -> URL { folder(for: scan).appendingPathComponent("lidar.usdz") }
+    /// Scans from Crispy's LiDAR scanner carry their camera poses; Apple capture scans don't.
+    func isLidarCapture(_ scan: Scan) -> Bool {
+        FileManager.default.fileExists(atPath: imagesFolder(for: scan).appendingPathComponent("keyframes.json").path)
+    }
     /// Geometry after sculpting and cleanup, in the grounded scan's frame.
     func editedMeshURL(for scan: Scan) -> URL { folder(for: scan).appendingPathComponent("edited.mesh") }
 

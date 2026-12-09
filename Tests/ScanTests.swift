@@ -241,4 +241,47 @@ final class ScanTests: XCTestCase {
         XCTAssertEqual(LengthText.short(0.254), "25 cm")
         XCTAssertEqual(LengthText.short(4.5), "4.50 m")
     }
+
+    func testGravityInPhoneAxes() {
+        // ARKit's camera frame upright is the phone held sideways, home side right: its right edge points up.
+        let upright = ScanKeyframe.deviceGravity(cameraTransform: matrix_identity_float4x4)
+        XCTAssertLessThan(simd_length(upright - SIMD3(-1, 0, 0)), 1e-5)
+        // Turned a quarter around the lens axis: phone held upright in portrait, gravity down its long side.
+        let portrait = simd_float4x4(simd_quatf(angle: -.pi / 2, axis: SIMD3(0, 0, 1)))
+        XCTAssertLessThan(simd_length(ScanKeyframe.deviceGravity(cameraTransform: portrait) - SIMD3(0, -1, 0)), 1e-5)
+        // Lying flat, camera pointing at the floor: gravity goes out the back of the phone.
+        let down = simd_float4x4(simd_quatf(angle: -.pi / 2, axis: SIMD3(1, 0, 0)))
+        XCTAssertLessThan(simd_length(ScanKeyframe.deviceGravity(cameraTransform: down) - SIMD3(0, 0, -1)), 1e-5)
+    }
+
+    func testConvexHull() {
+        let hull = ConvexHull.of([SIMD2(0, 0), SIMD2(2, 0), SIMD2(1, 1), SIMD2(2, 2), SIMD2(0, 2), SIMD2(1, 0.5)])
+        XCTAssertEqual(Set(hull.map { [$0.x, $0.y] }), Set([[0, 0], [2, 0], [2, 2], [0, 2]]))
+    }
+
+    func testMaskOutlineCoversBox() throws {
+        let frame = camera(at: SIMD3(0, 0.1, 1))
+        let box = ScanBox(center: SIMD3(0, 0, 0), size: SIMD3(0.2, 0.2, 0.2))
+        let outline = try XCTUnwrap(frame.maskOutline(for: box))
+        let projector = frame.projector()
+        // Every corner of the box lands inside the padded outline.
+        for corner in box.corners {
+            let p = try XCTUnwrap(projector.project(corner))
+            XCTAssertTrue(inside(p, outline))
+        }
+        XCTAssertFalse(inside(SIMD2(5, 5), outline))
+        // A box behind the camera gives no mask.
+        XCTAssertNil(frame.maskOutline(for: ScanBox(center: SIMD3(0, 0, 3), size: SIMD3(0.2, 0.2, 0.2))))
+    }
+
+    private func inside(_ p: SIMD2<Float>, _ polygon: [SIMD2<Float>]) -> Bool {
+        var result = false
+        var j = polygon.count - 1
+        for i in polygon.indices {
+            let a = polygon[i], b = polygon[j]
+            if (a.y > p.y) != (b.y > p.y), p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x { result.toggle() }
+            j = i
+        }
+        return result
+    }
 }
