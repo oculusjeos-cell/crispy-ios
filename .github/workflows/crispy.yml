@@ -1,0 +1,88 @@
+name: Crispy tests
+# Full Crispy test run on Apple silicon. Runs on this private repository.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit with Crispy's source
+        default: main
+      runner:
+        description: macOS image
+        default: macos-26
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crispy-${{ inputs.ref }}-${{ inputs.runner }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Select Xcode and generate project
+        run: |
+          set -euo pipefail
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          export DEVELOPER_DIR="$xcode/Contents/Developer"
+          xcodebuild -version
+          uname -m
+          mkdir -p "$RUNNER_TEMP/tools"
+          curl --fail --silent --show-error --location --retry 3 \
+            'https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip' -o "$RUNNER_TEMP/tools/xcodegen.zip"
+          printf '%s  %s\n' 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53' "$RUNNER_TEMP/tools/xcodegen.zip" | shasum -a 256 -c
+          unzip -q "$RUNNER_TEMP/tools/xcodegen.zip" -d "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/xcodegen/bin/xcodegen" generate
+      - name: Start iPhone simulator
+        id: simulator
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available -j | python3 scripts/pick-simulator.py)
+          xcrun simctl boot "$udid"
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+      # The 3D capture code only exists in device builds, so the device build is part of the test.
+      - name: Build for iPhone (unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild -project Crispy.xcodeproj -scheme Crispy -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath DerivedData/device CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build -quiet 2>&1 \
+            | grep -E "error:|warning: .*deprecated" | sort -u | head -80 || true
+          test -d DerivedData/device/Build/Products/Release-iphoneos/Crispy.app
+      - name: Build for testing
+        env:
+          SIMULATOR: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -euo pipefail
+          xcodebuild -project Crispy.xcodeproj -scheme Crispy -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -derivedDataPath DerivedData/simulator CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            build-for-testing -quiet 2>&1 | grep -E "error:" | sort -u | head -80 || true
+          test -d DerivedData/simulator/Build/Products/Debug-iphonesimulator/Crispy.app
+          xcrun simctl bootstatus "$SIMULATOR" -b
+      - name: Unit tests
+        env:
+          SIMULATOR: ${{ steps.simulator.outputs.udid }}
+        run: |
+          xcodebuild -project Crispy.xcodeproj -scheme Crispy -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/Unit.xcresult \
+            -only-testing:CrispyTests -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test-without-building 2>&1 \
+            | grep -E "Test Case|error|failed|passed|\*\*" | grep -v "^$" | tail -80
+          exit ${PIPESTATUS[0]}
+      - name: UI tests
+        if: ${{ !cancelled() }}
+        env:
+          SIMULATOR: ${{ steps.simulator.outputs.udid }}
+        run: |
+          xcodebuild -project Crispy.xcodeproj -scheme Crispy -destination "platform=iOS Simulator,id=$SIMULATOR" \
+            -derivedDataPath DerivedData/simulator -resultBundlePath DerivedData/UI.xcresult \
+            -only-testing:CrispyUITests -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 300 \
+            CODE_SIGNING_ALLOWED=NO test-without-building 2>&1 \
+            | grep -E "Test Case|error|failed|passed|\*\*" | tail -80
+          exit ${PIPESTATUS[0]}
