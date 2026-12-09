@@ -148,7 +148,9 @@ enum SceneBuilder {
     /// A camera placed to frame `bounds` from the front three-quarter view.
     static func camera(for bounds: Bounds) -> SCNNode {
         let camera = SCNCamera()
-        camera.fieldOfView = 38
+        // Fit by width: phones are tall, so the narrow side decides whether the model fits.
+        camera.projectionDirection = .horizontal
+        camera.fieldOfView = 50
         camera.zNear = 0.005
         camera.zFar = 500
         camera.wantsHDR = true
@@ -158,7 +160,7 @@ enum SceneBuilder {
         node.camera = camera
         let radius = max(simd_length(bounds.size) / 2, 0.02)
         // Far enough that the whole model fits with room to spare, aimed low so it sits above the tool panel.
-        let distance = radius / tan(19 * Float.pi / 180) * 1.75
+        let distance = radius / tan(25 * Float.pi / 180) * 1.2
         let target = bounds.center - SIMD3<Float>(0, radius * 0.45, 0)
         let direction = simd_normalize(SIMD3<Float>(0.75, 0.42, 1))
         let eye = target + direction * distance

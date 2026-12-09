@@ -51,7 +51,13 @@ struct EditorView: View {
             VStack(spacing: 10) {
                 topBar
                 dimensionsPill
-                if let hint = placementHint {
+                if let toast {
+                    ToastView(text: toast)
+                        .task(id: toast) {
+                            try? await Task.sleep(for: .seconds(2.5))
+                            withAnimation { self.toast = nil }
+                        }
+                } else if let hint = placementHint {
                     Text(hint)
                         .font(.system(size: 14, weight: .semibold, design: .rounded))
                         .padding(.horizontal, 14).padding(.vertical, 8)
@@ -70,17 +76,9 @@ struct EditorView: View {
             .padding(.horizontal, 14)
             .padding(.bottom, 6)
         }
-        .overlay(alignment: .top) {
-            if let toast {
-                ToastView(text: toast).padding(.top, 150)
-                    .task(id: toast) {
-                        try? await Task.sleep(for: .seconds(2))
-                        withAnimation { self.toast = nil }
-                    }
-            }
-        }
         .preferredColorScheme(.dark)
         .animation(.spring(response: 0.36, dampingFraction: 0.86), value: tool)
+        .animation(.easeInOut(duration: 0.2), value: toast)
         .onAppear { model.load() }
         .onChange(of: tool) { _, new in
             if new == .sculpt || new == .fix || new == .add { model.prepareEngine() }
