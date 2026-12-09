@@ -15,7 +15,7 @@ rm -rf "$work"; mkdir -p "$work"; chmod 700 "$work"
 
 for name in APP_STORE_CONNECT_ISSUER_ID APP_STORE_CONNECT_KEY_IDENTIFIER APP_STORE_CONNECT_PRIVATE_KEY; do
   if [ -z "${!name:-}" ]; then
-    echo "error: $name is missing. Add the App Store Connect key in Codemagic (Teams > Integrations > Developer Portal) named asc-admin."
+    echo "error: $name is missing. Add the App Store Connect key in Codemagic (Teams > Integrations > Developer Portal) named codemagic."
     exit 1
   fi
 done
@@ -24,8 +24,29 @@ trap cleanup EXIT
 
 umask 077
 key="$work/AuthKey_${APP_STORE_CONNECT_KEY_IDENTIFIER}.p8"
-printf '%s\n' "$APP_STORE_CONNECT_PRIVATE_KEY" > "$key"
-grep -q 'BEGIN PRIVATE KEY' "$key" || { echo "error: the integration's private key is not a .p8 key"; exit 1; }
+# Accept the key as PEM text, PEM with literal \n, bare base64 body, or a path to a .p8 file.
+KEY_OUT="$key" python3 - <<'PY'
+import base64, os, re, sys
+raw = os.environ["APP_STORE_CONNECT_PRIVATE_KEY"].strip()
+if os.path.isfile(raw):
+    raw = open(raw).read().strip()
+raw = raw.replace("\\n", "\n").strip().strip('"')
+if "PRIVATE KEY-----" not in raw:
+    body = re.sub(r"\s+", "", raw)
+    try:
+        decoded = base64.b64decode(body, validate=True)
+        text = decoded.decode("ascii", "ignore")
+        if "PRIVATE KEY-----" in text:
+            raw = text.strip()
+        else:
+            raw = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(body[i:i+64] for i in range(0, len(body), 64)) + "\n-----END PRIVATE KEY-----"
+    except Exception:
+        # Shape only, never content.
+        print(f"error: private key has an unknown format (length {len(raw)}, lines {raw.count(chr(10))+1})")
+        sys.exit(1)
+open(os.environ["KEY_OUT"], "w").write(raw + "\n")
+PY
+grep -q "PRIVATE KEY-----" "$key" || { echo "error: the integration's private key is not a .p8 key"; exit 1; }
 auth=(-allowProvisioningUpdates -authenticationKeyPath "$key" -authenticationKeyID "$APP_STORE_CONNECT_KEY_IDENTIFIER"
       -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID")
 
