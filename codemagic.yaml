@@ -1,7 +1,7 @@
 # Crispy builds on Codemagic (Apple silicon).
-#   crispy-tests:   device build plus unit and UI tests. Starts on a push to the codemagic-run branch.
-#   crispy-release: the same, then TestFlight upload. Starts on a push to the codemagic-release branch.
-#                   The upload only runs if every earlier step passed.
+#   crispy-upload:  TestFlight upload only. Tests run on GitHub Actions first; never rerun them here (billed minutes).
+#   crispy-tests / crispy-release: kept for manual fallback only.
+# No workflow has a trigger: builds start only through the GitHub bridge (redline-ios-app codemagic.yml).
 # The App Store Connect key lives in Codemagic (Teams > Integrations > Developer Portal, named asc-admin).
 definitions:
   env: &env
@@ -64,13 +64,6 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 90
     environment: *env
-    triggering:
-      events: [push]
-      branch_patterns:
-        - pattern: codemagic-run
-          include: true
-          source: true
-      cancel_previous_builds: true
     scripts: [*generate, *simulator, *device_build, *build_for_testing, *unit_tests, *ui_tests]
 
   crispy-release:
@@ -80,11 +73,13 @@ workflows:
     integrations:
       app_store_connect: asc-admin
     environment: *env
-    triggering:
-      events: [push]
-      branch_patterns:
-        - pattern: codemagic-release
-          include: true
-          source: true
-      cancel_previous_builds: false
     scripts: [*generate, *simulator, *device_build, *build_for_testing, *unit_tests, *ui_tests, *testflight]
+
+  crispy-upload:
+    name: Crispy TestFlight upload (tests already green on GitHub)
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    integrations:
+      app_store_connect: asc-admin
+    environment: *env
+    scripts: [*generate, *testflight]
