@@ -20,17 +20,23 @@ struct EditorPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             switch tool {
-            case .paint: paint
-            case .finish: finish
-            case .size: size
-            case .cut: cut
-            case .text: text
-            case .sticker: stickerPanel
+            case .paint:
+                paint
+                finish
             case .sculpt: sculpt
-            case .select: select
-            case .clean: clean
+            case .fix:
+                segmented(FixMode.allCases, selection: $model.fixMode, id: "fixMode") { $0.title }
+                if model.fixMode == .quick { clean } else { select }
+            case .cut: cut
             case .add: addPanel
-            case .transform: transform
+            case .decals:
+                segmented([LabelItem.Kind.text, .sticker], selection: $model.decalKind, id: "decalKind") {
+                    $0 == .text ? "Text" : "Sticker"
+                }
+                if model.decalKind == .text { text } else { stickerPanel }
+            case .size:
+                segmented(SizeMode.allCases, selection: $model.sizeMode, id: "sizeMode") { $0.title }
+                if model.sizeMode == .size { size } else { transform }
             }
         }
         .padding(16)
@@ -90,16 +96,15 @@ struct EditorPanel: View {
     // MARK: Finish
 
     private var finish: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            CapsLabel("Finish")
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
                 ForEach(Finish.allCases) { item in
                     let selected = model.edits.finish == item
                     Button { model.edits.finish = item } label: {
                         Text(item.title)
-                            .font(.system(size: 15, weight: .semibold, design: .rounded))
+                            .font(.system(size: 14, weight: .semibold, design: .rounded))
                             .foregroundStyle(selected ? .black : .white)
-                            .frame(maxWidth: .infinity).frame(height: 42)
+                            .padding(.horizontal, 14).frame(height: 36)
                             .background(Capsule().fill(selected ? Theme.accent : Color.white.opacity(0.08)))
                     }
                     .buttonStyle(.plain)
@@ -275,12 +280,6 @@ struct EditorPanel: View {
 
     private var sculpt: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                CapsLabel("Sculpt")
-                Spacer()
-                Text("\(model.triangleCount.formatted()) triangles").font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .monospacedDigit().foregroundStyle(Theme.secondaryText)
-            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(SculptBrush.allCases) { item in
@@ -310,7 +309,6 @@ struct EditorPanel: View {
                 }
                 Spacer(minLength: 0)
             }
-            hint("One finger on the model sculpts. Drag the background to turn, pinch to zoom.")
         }
     }
 
@@ -318,41 +316,37 @@ struct EditorPanel: View {
 
     private var select: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                CapsLabel("Select")
-                Spacer()
-                Text(model.selection.isEmpty ? "Paint over the model" : "\(model.selection.count.formatted()) selected")
-                    .font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit()
-                    .foregroundStyle(model.selection.isEmpty ? Theme.secondaryText : Theme.accent)
-                    .accessibilityIdentifier("selectionCount")
-            }
             HStack(spacing: 8) {
-                Picker("Mode", selection: $model.selectMode) {
+                Picker("Brush", selection: $model.selectMode) {
                     ForEach(SelectMode.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 140)
+                .frame(width: 130)
                 Slider(value: $model.selectSize, in: 8...160).tint(Theme.accent)
+                Menu {
+                    Button("Select all") { model.selectAll() }
+                    Button("Select none") { model.clearSelection() }
+                    Button("Swap selected and not") { model.invertSelection() }
+                    Button("Grow to whole piece") { model.selectConnected() }
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.system(size: 22)).foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                }
+                .accessibilityIdentifier("select.menu")
             }
-            HStack(spacing: 8) {
-                toggleChip("Move", symbol: "move.3d", isOn: $model.moveSelection)
-                    .accessibilityIdentifier("select.move")
-                actionChip("Copy", symbol: "plus.square.on.square", id: "select.copy") { model.duplicateSelection() }
-                Spacer(minLength: 0)
-            }
-            .disabled(model.selection.isEmpty)
-            .opacity(model.selection.isEmpty ? 0.45 : 1)
-            HStack(spacing: 8) {
-                smallButton("All", id: "select.all") { model.selectAll() }
-                smallButton("None", id: "select.none") { model.clearSelection() }
-                smallButton("Invert", id: "select.invert") { model.invertSelection() }
-                smallButton("Linked", id: "select.linked") { model.selectConnected() }
-            }
+            Text(model.selection.isEmpty ? "Nothing picked yet" : "\(model.selection.count.formatted()) triangles picked")
+                .font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit()
+                .foregroundStyle(model.selection.isEmpty ? Theme.secondaryText : Theme.accent)
+                .accessibilityIdentifier("selectionCount")
             HStack(spacing: 8) {
                 actionButton("Delete", symbol: "trash", id: "select.delete", destructive: true) { model.deleteSelection() }
-                actionButton("Keep", symbol: "checkmark.circle", id: "select.keep") { model.keepSelection() }
-                actionButton("Smooth", symbol: "drop", id: "select.smooth") { model.smoothAll() }
-                actionButton("Detail", symbol: "square.grid.3x3", id: "select.detail") { model.subdivide() }
+                actionButton("Keep only", symbol: "checkmark.circle", id: "select.keep") { model.keepSelection() }
+                Button { model.moveSelection.toggle() } label: {
+                    actionLabel("Move", symbol: "move.3d", destructive: false, on: model.moveSelection)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("select.move")
+                actionButton("Copy", symbol: "plus.square.on.square", id: "select.copy") { model.duplicateSelection() }
             }
             .disabled(model.selection.isEmpty)
             .opacity(model.selection.isEmpty ? 0.45 : 1)
@@ -363,7 +357,6 @@ struct EditorPanel: View {
 
     private var addPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
-            CapsLabel("Add a shape")
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                 ForEach(Primitive.allCases) { item in
                     actionButton(item.title, symbol: item.symbol, id: "add.\(item.rawValue)") { model.addPrimitive(item) }
@@ -377,7 +370,6 @@ struct EditorPanel: View {
                     Spacer(minLength: 0)
                 }
             }
-            hint("New shapes land next to the model, selected. Sculpt, paint and export them with it.")
         }
     }
 
@@ -385,40 +377,41 @@ struct EditorPanel: View {
 
     private var clean: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                CapsLabel("Clean up")
-                Spacer()
-                Text("\(model.triangleCount.formatted()) triangles").font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .monospacedDigit().foregroundStyle(Theme.secondaryText)
-                    .accessibilityIdentifier("triangleCount")
-            }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-                actionButton("Loose bits", symbol: "sparkles.rectangle.stack", id: "clean.loose") { model.removeLooseBits() }
+                actionButton("Floating bits", symbol: "sparkles", id: "clean.loose") { model.removeLooseBits() }
                 actionButton("Fill holes", symbol: "circle.dashed.inset.filled", id: "clean.fill") { model.fillHoles() }
                 actionButton("Smooth", symbol: "drop", id: "clean.smooth") { model.smoothAll() }
-                actionButton("Add detail", symbol: "square.grid.3x3", id: "clean.detail") { model.subdivide() }
-                actionButton("Flip", symbol: "arrow.left.and.right", id: "clean.flip") { model.flip() }
+                Menu {
+                    Button("Keep 75% of the detail") { model.simplify(keep: 0.75) }
+                    Button("Keep half") { model.simplify(keep: 0.5) }
+                    Button("Keep a quarter") { model.simplify(keep: 0.25) }
+                    Button("Keep 10%") { model.simplify(keep: 0.1) }
+                } label: {
+                    actionLabel("Lighter", symbol: "arrow.down.circle", destructive: false)
+                }
+                .accessibilityIdentifier("clean.simplify")
+                actionButton("More detail", symbol: "square.grid.3x3", id: "clean.detail") { model.subdivide() }
                 Menu {
                     Button("Copy right side to left") { model.symmetrize(keepRight: true) }
                     Button("Copy left side to right") { model.symmetrize(keepRight: false) }
+                    Button("Flip left and right") { model.flip() }
                 } label: {
-                    actionLabel("Symmetry", symbol: "square.split.2x1", destructive: false)
+                    actionLabel("Mirror", symbol: "square.split.2x1", destructive: false)
                 }
                 .accessibilityIdentifier("clean.symmetry")
             }
-            HStack(spacing: 8) {
-                Text("Simplify").font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.75))
-                    .frame(width: 66, alignment: .leading)
-                ForEach([75, 50, 25, 10], id: \.self) { percent in
-                    smallButton("\(percent)%", id: "simplify.\(percent)") { model.simplify(keep: Float(percent) / 100) }
+            HStack {
+                Text("\(model.triangleCount.formatted()) triangles").font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .monospacedDigit().foregroundStyle(Theme.secondaryText)
+                    .accessibilityIdentifier("triangleCount")
+                Spacer()
+                if model.hasGeometryEdits {
+                    Button { model.resetGeometry() } label: {
+                        Label("Undo all fixes", systemImage: "arrow.counterclockwise")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    }
+                    .tint(Theme.accent)
                 }
-            }
-            if model.hasGeometryEdits {
-                Button { model.resetGeometry() } label: {
-                    Label("Back to original scan", systemImage: "arrow.counterclockwise")
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                }
-                .tint(Theme.accent)
             }
         }
     }
@@ -427,13 +420,6 @@ struct EditorPanel: View {
 
     private var transform: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                CapsLabel("Move")
-                Spacer()
-                Button("Reset") { model.resetTransform() }
-                    .font(.system(size: 13, weight: .semibold, design: .rounded)).tint(Theme.accent)
-            }
-            hint("Drag a ring to turn, a cube to stretch. The arrow shows the front for Redline.")
             HStack(spacing: 10) {
                 stepButton("rotate.left", -90)
                 Slider(value: Binding(get: { Double(model.edits.yawDegrees) }, set: { model.edits.yawDegrees = Float($0.rounded()) }),
@@ -445,13 +431,23 @@ struct EditorPanel: View {
                     .monospacedDigit().foregroundStyle(Theme.accent).frame(width: 40, alignment: .trailing)
             }
             HStack(spacing: 8) {
-                smallButton("Tip 90°", id: "turn.pitch") { model.rotate(axis: 0, radians: .pi / 2) }
-                smallButton("Roll 90°", id: "turn.roll") { model.rotate(axis: 2, radians: .pi / 2) }
-                smallButton("Level", id: "turn.level") { model.resetTilt() }
+                smallButton("Tip over", id: "turn.pitch") { model.rotate(axis: 0, radians: .pi / 2) }
+                smallButton("Roll", id: "turn.roll") { model.rotate(axis: 2, radians: .pi / 2) }
+                smallButton("Stand up", id: "turn.level") { model.resetTilt() }
+                smallButton("Reset", id: "turn.reset") { model.resetTransform() }
             }
-            stretchSlider("Wide", axis: 0)
-            stretchSlider("Tall", axis: 1)
-            stretchSlider("Long", axis: 2)
+            DisclosureGroup("Stretch") {
+                VStack(spacing: 8) {
+                    stretchSlider("Wide", axis: 0)
+                    stretchSlider("Tall", axis: 1)
+                    stretchSlider("Long", axis: 2)
+                }
+                .padding(.top, 6)
+            }
+            .font(.system(size: 13, weight: .semibold, design: .rounded))
+            .tint(.white)
+            .accessibilityIdentifier("turn.stretch")
+            hint("Drag the rings to turn, the cubes to stretch. The arrow marks the front.")
         }
     }
 
@@ -508,14 +504,23 @@ struct EditorPanel: View {
         .accessibilityIdentifier(id)
     }
 
-    private func actionLabel(_ title: String, symbol: String, destructive: Bool) -> some View {
+    private func actionLabel(_ title: String, symbol: String, destructive: Bool, on: Bool = false) -> some View {
         VStack(spacing: 4) {
             Image(systemName: symbol).font(.system(size: 16, weight: .semibold))
             Text(title).font(.system(size: 11, weight: .semibold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.8)
         }
-        .foregroundStyle(destructive ? Color(red: 1, green: 0.4, blue: 0.4) : .white)
+        .foregroundStyle(on ? .black : (destructive ? Color(red: 1, green: 0.4, blue: 0.4) : .white))
         .frame(maxWidth: .infinity).frame(height: 52)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.08)))
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(on ? Theme.accent : Color.white.opacity(0.08)))
+    }
+
+    private func segmented<T: Hashable & Identifiable>(_ items: [T], selection: Binding<T>, id: String,
+                                                       title: @escaping (T) -> String) -> some View {
+        Picker("", selection: selection) {
+            ForEach(items) { Text(title($0)).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier(id)
     }
 
     private func actionButton(_ title: String, symbol: String, id: String, destructive: Bool = false,

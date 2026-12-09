@@ -21,6 +21,7 @@ struct ScanHomeView: View {
     @State private var showTips = false
     @State private var renaming: Scan?
     @State private var draftName = ""
+    @State private var deleting: Scan?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -57,6 +58,15 @@ struct ScanHomeView: View {
             }
         }
         .fullScreenCover(item: $route) { route in destination(route) }
+        .confirmationDialog("Delete \(deleting?.name ?? "this model")?",
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                if let scan = deleting { store.delete(scan) }
+                deleting = nil
+            }
+            Button("Cancel", role: .cancel) { deleting = nil }
+        }
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $draftName)
             Button("Save") {
@@ -145,31 +155,41 @@ struct ScanHomeView: View {
     }
 
     private func scanCard(_ scan: Scan) -> some View {
-        Button {
-            open(scan)
-        } label: {
-            VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                open(scan)
+            } label: {
                 ScanThumbnail(scan: scan, store: store)
                     .frame(height: 150)
                     .frame(maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                HStack {
-                    Text(scan.name).font(.system(size: 15, weight: .bold, design: .rounded)).lineLimit(1)
-                    Spacer(minLength: 4)
-                    statusBadge(scan)
+            }
+            .buttonStyle(.plain)
+            .contextMenu { cardMenu(scan) }
+            .accessibilityIdentifier(scan.isSample ? "sampleScan" : "scanCard")
+            HStack(spacing: 6) {
+                Text(scan.name).font(.system(size: 15, weight: .bold, design: .rounded)).lineLimit(1)
+                Spacer(minLength: 4)
+                statusBadge(scan)
+                Menu { cardMenu(scan) } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 15, weight: .bold))
+                        .frame(width: 32, height: 28)
+                        .contentShape(Rectangle())
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 4)
+                .accessibilityLabel("Options for \(scan.name)")
+                .accessibilityIdentifier("scanMenu")
             }
+            .foregroundStyle(.white)
+            .padding(.leading, 4)
         }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Button { draftName = scan.name; renaming = scan } label: { Label("Rename", systemImage: "pencil") }
-            if !scan.isSample {
-                Button(role: .destructive) { store.delete(scan) } label: { Label("Delete", systemImage: "trash") }
-            }
+    }
+
+    @ViewBuilder
+    private func cardMenu(_ scan: Scan) -> some View {
+        Button { draftName = scan.name; renaming = scan } label: { Label("Rename", systemImage: "pencil") }
+        if !scan.isSample {
+            Button(role: .destructive) { deleting = scan } label: { Label("Delete", systemImage: "trash") }
         }
-        .accessibilityIdentifier(scan.isSample ? "sampleScan" : "scanCard")
     }
 
     @ViewBuilder

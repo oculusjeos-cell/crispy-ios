@@ -41,7 +41,10 @@ struct Paint: Codable, Equatable {
 }
 
 struct LabelItem: Codable, Equatable, Identifiable {
-    enum Kind: String, Codable { case text, sticker }
+    enum Kind: String, Codable, CaseIterable, Identifiable {
+        case text, sticker
+        var id: String { rawValue }
+    }
 
     var id = UUID()
     var kind: Kind

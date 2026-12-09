@@ -4,56 +4,47 @@ import SceneKit
 import SwiftUI
 import UIKit
 
+/// The editor's tools, one row at the bottom of the screen.
 enum EditorTool: String, CaseIterable, Identifiable {
-    case sculpt, select, add, clean, transform, cut, size, paint, finish, text, sticker
-
-    enum Group: String, CaseIterable, Identifiable {
-        case shape, style
-        var id: String { rawValue }
-        var title: String { self == .shape ? "Shape" : "Style" }
-    }
+    case paint, sculpt, fix, cut, add, decals, size
 
     var id: String { rawValue }
-    var group: Group {
-        switch self {
-        case .sculpt, .select, .add, .clean, .transform, .cut, .size: .shape
-        case .paint, .finish, .text, .sticker: .style
-        }
-    }
-
-    static func tools(in group: Group) -> [EditorTool] { allCases.filter { $0.group == group } }
 
     var title: String {
         switch self {
-        case .sculpt: "Sculpt"
-        case .select: "Select"
-        case .add: "Add"
-        case .clean: "Clean"
-        case .transform: "Move"
-        case .cut: "Cut"
-        case .size: "Size"
         case .paint: "Paint"
-        case .finish: "Finish"
-        case .text: "Text"
-        case .sticker: "Sticker"
+        case .sculpt: "Sculpt"
+        case .fix: "Fix"
+        case .cut: "Cut"
+        case .add: "Add"
+        case .decals: "Decals"
+        case .size: "Size"
         }
     }
 
     var symbol: String {
         switch self {
-        case .sculpt: "hand.point.up.braille"
-        case .select: "lasso"
-        case .add: "plus.square.on.square"
-        case .clean: "wand.and.sparkles"
-        case .transform: "move.3d"
-        case .cut: "scissors"
-        case .size: "ruler"
         case .paint: "paintbrush.pointed"
-        case .finish: "sparkles"
-        case .text: "textformat"
-        case .sticker: "face.smiling"
+        case .sculpt: "hand.point.up.braille"
+        case .fix: "wand.and.sparkles"
+        case .cut: "scissors"
+        case .add: "plus.square.on.square"
+        case .decals: "textformat"
+        case .size: "ruler"
         }
     }
+}
+
+enum FixMode: String, CaseIterable, Identifiable {
+    case quick, pick
+    var id: String { rawValue }
+    var title: String { self == .quick ? "Quick fixes" : "Pick parts" }
+}
+
+enum SizeMode: String, CaseIterable, Identifiable {
+    case size, turn
+    var id: String { rawValue }
+    var title: String { self == .size ? "Size" : "Turn" }
 }
 
 /// How the selection brush changes the selection.
@@ -99,6 +90,9 @@ final class EditorModel: ObservableObject {
     @Published var selectSize: Double = 40
     /// Shows move handles on the selection.
     @Published var moveSelection = false
+    @Published var fixMode: FixMode = .quick
+    @Published var sizeMode: SizeMode = .size
+    @Published var decalKind: LabelItem.Kind = .text
     /// Center of the selection in the shown frame, for its move handles.
     @Published private(set) var selectionCenter: SIMD3<Float>?
 
@@ -111,6 +105,7 @@ final class EditorModel: ObservableObject {
     private var rebuildInFlight = false
     private var rebuildPending = false
     private var loading = false
+    private var deleted = false
     private var opRunning = false
     private var saveTask: Task<Void, Never>?
     private var geometryNeedsSave = false
@@ -248,6 +243,7 @@ final class EditorModel: ObservableObject {
     }
 
     private func saveNow(async: Bool) {
+        guard !deleted else { return }
         scan.edits = edits
         store.save(scan)
         guard geometryNeedsSave else { return }
@@ -268,7 +264,15 @@ final class EditorModel: ObservableObject {
         store.save(scan)
     }
 
+    /// Removes the scan for good. Nothing is saved after this.
+    func deleteScan() {
+        saveTask?.cancel()
+        deleted = true
+        store.delete(scan)
+    }
+
     func finishEditing() {
+        guard !deleted else { return }
         saveTask?.cancel()
         if strokeActive { endStroke() }
         saveNow(async: false)

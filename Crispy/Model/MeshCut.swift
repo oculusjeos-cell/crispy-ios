@@ -114,7 +114,9 @@ extension MeshTools {
             (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
         }
         func inTriangle(_ p: SIMD2<Float>, _ a: SIMD2<Float>, _ b: SIMD2<Float>, _ c: SIMD2<Float>) -> Bool {
-            cross(a, b, p) > 0 && cross(b, c, p) > 0 && cross(c, a, p) > 0
+            if p == a || p == b || p == c { return false }
+            // Points on an edge count as inside, so a reflex corner touching the ear blocks it.
+            return cross(a, b, p) >= 0 && cross(b, c, p) >= 0 && cross(c, a, p) >= 0
         }
         var result: [(Int, Int, Int)] = []
         if count > 4000 {

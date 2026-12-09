@@ -77,29 +77,59 @@ final class CrispyUITests: XCTestCase {
         XCTAssertTrue(app.buttons["shutter"].waitForExistence(timeout: 5))
     }
 
-    func testSampleEditAndExport() {
-        let app = launch(["-startInScan"])
+    /// Saves a screenshot with the test results, so every screen can be looked at after a run.
+    private func shot(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func openSample(_ app: XCUIApplication) {
         let sample = app.buttons["sampleScan"]
         XCTAssertTrue(sample.waitForExistence(timeout: 15))
+        shot(app, "01-scan-home")
         sample.tap()
         XCTAssertTrue(app.descendants(matching: .any)["dimensions"].waitForExistence(timeout: 20))
+        sleep(1)
+        shot(app, "02-editor")
+    }
 
-        app.buttons["group.style"].tap()
-        XCTAssertTrue(app.buttons["tool.paint"].waitForExistence(timeout: 5))
+    func testSampleEditAndExport() {
+        let app = launch(["-startInScan"])
+        openSample(app)
+
         app.buttons["tool.paint"].tap()
         XCTAssertTrue(app.buttons["paint.Electric blue"].waitForExistence(timeout: 5))
         app.buttons["paint.Electric blue"].tap()
-        app.buttons["tool.finish"].tap()
         XCTAssertTrue(app.buttons["finish.gloss"].waitForExistence(timeout: 5))
         app.buttons["finish.gloss"].tap()
-        app.buttons["group.shape"].tap()
-        XCTAssertTrue(app.buttons["tool.size"].waitForExistence(timeout: 5))
+        sleep(1)
+        shot(app, "03-paint")
         app.buttons["tool.size"].tap()
         let scale = app.buttons["size.1:64"]
         if !scale.waitForExistence(timeout: 5) { print("HIERARCHY\n" + app.debugDescription) }
         XCTAssertTrue(scale.exists)
+        shot(app, "04-size")
         scale.tap()
+        app.buttons["size.Real"].tap()
+        app.buttons["Turn"].tap()
+        XCTAssertTrue(app.buttons["turn.pitch"].waitForExistence(timeout: 5))
+        sleep(1)
+        shot(app, "05-turn")
         app.buttons["tool.size"].tap()
+
+        app.buttons["tool.decals"].tap()
+        XCTAssertTrue(app.textFields["labelText"].waitForExistence(timeout: 5))
+        shot(app, "06-decals")
+        app.buttons["tool.decals"].tap()
+
+        app.buttons["editorMenu"].tap()
+        XCTAssertTrue(app.buttons["View in AR"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Rename"].exists)
+        shot(app, "07-editor-menu")
+        app.buttons["Rename"].tap()
+        app.buttons["Cancel"].tap()
 
         app.buttons["shareButton"].tap()
         for format in ["glb", "redline", "stl", "usdz"] {
@@ -109,81 +139,104 @@ final class CrispyUITests: XCTestCase {
             XCTAssertTrue(app.buttons["export.ready.\(format)"].waitForExistence(timeout: 30),
                           "\(format) export finished")
         }
+        shot(app, "08-share")
         app.buttons["Done"].tap()
         app.buttons["editorBack"].tap()
         XCTAssertTrue(app.buttons["sampleScan"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["scanMenu"].firstMatch.exists, "every card has a visible menu")
     }
 
     private func triangles(_ app: XCUIApplication) -> String {
         app.staticTexts["triangleCount"].label
     }
 
+    private func waitFor(_ condition: @escaping () -> Bool, _ message: String) {
+        let predicate = NSPredicate { _, _ in condition() }
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: 20), .completed, message)
+    }
+
     func testShapeToolsAndUndo() {
         let app = launch(["-startInScan"])
-        let sample = app.buttons["sampleScan"]
-        XCTAssertTrue(sample.waitForExistence(timeout: 15))
-        sample.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["dimensions"].waitForExistence(timeout: 20))
+        openSample(app)
         let undo = app.buttons["undo"]
         XCTAssertTrue(undo.exists)
         XCTAssertFalse(undo.isEnabled)
 
-        // Clean up: more detail, then undo it.
-        app.buttons["tool.clean"].tap()
+        // Quick fixes: more detail, then undo it.
+        app.buttons["tool.fix"].tap()
         XCTAssertTrue(app.staticTexts["triangleCount"].waitForExistence(timeout: 5))
+        sleep(1)
+        shot(app, "10-fix")
         let start = triangles(app)
         app.buttons["clean.detail"].tap()
-        let changed = NSPredicate { _, _ in self.triangles(app) != start }
-        expectation(for: changed, evaluatedWith: nil)
-        waitForExpectations(timeout: 20)
+        waitFor({ self.triangles(app) != start }, "more detail adds triangles")
         XCTAssertTrue(undo.isEnabled)
         undo.tap()
-        let restored = NSPredicate { _, _ in self.triangles(app) == start }
-        expectation(for: restored, evaluatedWith: nil)
-        waitForExpectations(timeout: 20)
+        waitFor({ self.triangles(app) == start }, "undo brings the count back")
         XCTAssertTrue(app.buttons["redo"].isEnabled)
 
         // Sculpt: a drag across the middle of the model.
         app.buttons["tool.sculpt"].tap()
         XCTAssertTrue(app.buttons["brush.inflate"].waitForExistence(timeout: 5))
         app.buttons["brush.inflate"].tap()
+        shot(app, "11-sculpt")
         let viewport = app.descendants(matching: .any)["modelViewport"].firstMatch
         let from = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.36))
         let to = viewport.coordinate(withNormalizedOffset: CGVector(dx: 0.58, dy: 0.38))
         from.press(forDuration: 0.05, thenDragTo: to)
 
-        // Select everything and delete it, then bring it back.
-        app.buttons["tool.select"].tap()
-        XCTAssertTrue(app.buttons["select.all"].waitForExistence(timeout: 5))
-        app.buttons["select.all"].tap()
-        XCTAssertTrue(app.staticTexts["selectionCount"].label.contains("selected"))
+        // Pick everything and delete it, then bring it back.
+        app.buttons["tool.fix"].tap()
+        XCTAssertTrue(app.buttons["Pick parts"].waitForExistence(timeout: 5))
+        app.buttons["Pick parts"].tap()
+        XCTAssertTrue(app.buttons["select.menu"].waitForExistence(timeout: 5))
+        app.buttons["select.menu"].tap()
+        XCTAssertTrue(app.buttons["Select all"].waitForExistence(timeout: 5))
+        app.buttons["Select all"].tap()
+        waitFor({ app.staticTexts["selectionCount"].label.contains("picked") }, "everything picked")
+        sleep(1)
+        shot(app, "12-pick-parts")
         app.buttons["select.delete"].tap()
-        app.buttons["tool.clean"].tap()
-        let empty = NSPredicate { _, _ in self.triangles(app).hasPrefix("0 ") }
-        expectation(for: empty, evaluatedWith: nil)
-        waitForExpectations(timeout: 20)
+        app.buttons["Quick fixes"].tap()
+        waitFor({ self.triangles(app).hasPrefix("0 ") }, "all deleted")
         undo.tap()
-        let back = NSPredicate { _, _ in !self.triangles(app).hasPrefix("0 ") }
-        expectation(for: back, evaluatedWith: nil)
-        waitForExpectations(timeout: 20)
+        waitFor({ !self.triangles(app).hasPrefix("0 ") }, "undo restores the model")
 
-        // Add a shape, then move it with the handles and copy it.
+        // Add a shape, then copy it.
         app.buttons["tool.add"].tap()
         XCTAssertTrue(app.buttons["add.cube"].waitForExistence(timeout: 5))
         app.buttons["add.cube"].tap()
         XCTAssertTrue(app.buttons["add.copy"].waitForExistence(timeout: 20))
+        sleep(1)
+        shot(app, "13-add-shape")
         app.buttons["add.copy"].tap()
         app.buttons["tool.cut"].tap()
         XCTAssertTrue(app.buttons["cut.flat"].waitForExistence(timeout: 5))
+        shot(app, "14-cut")
         app.buttons["cut.flat"].tap()
-
-        // Move handles show with the turn controls.
-        app.buttons["tool.transform"].tap()
-        XCTAssertTrue(app.buttons["turn.pitch"].waitForExistence(timeout: 5))
-        app.buttons["turn.pitch"].tap()
-        app.buttons["turn.level"].tap()
 
         app.buttons["editorBack"].tap()
         XCTAssertTrue(app.buttons["sampleScan"].waitForExistence(timeout: 5))
+    }
+
+    func testScreensForReview() {
+        let app = launch()
+        XCTAssertTrue(app.buttons["shutter"].waitForExistence(timeout: 15))
+        sleep(1)
+        shot(app, "20-camera")
+        app.buttons["cameraSettings"].tap()
+        XCTAssertTrue(app.switches["Keep a RAW copy"].waitForExistence(timeout: 5))
+        shot(app, "21-camera-settings")
+        app.buttons["Done"].tap()
+        if app.buttons["modeVideo"].exists {
+            app.buttons["modeVideo"].tap()
+            sleep(1)
+            shot(app, "22-video")
+        }
+        app.buttons["modeScan"].tap()
+        XCTAssertTrue(app.buttons["scan.car"].waitForExistence(timeout: 5))
+        sleep(1)
+        shot(app, "23-scan-home")
     }
 }

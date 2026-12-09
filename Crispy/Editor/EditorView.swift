@@ -8,9 +8,8 @@ struct EditorView: View {
     var onClose: () -> Void
 
     @State private var tool: EditorTool?
-    @State private var group: EditorTool.Group = .shape
+    @State private var confirmDelete = false
     @State private var showExport = false
-    @State private var arURL: URL?
     @State private var renaming = false
     @State private var draftName = ""
     @State private var labelText = "CRISPY"
@@ -31,9 +30,9 @@ struct EditorView: View {
                            startRadius: 20, endRadius: 520)
                 .ignoresSafeArea()
             if let display = model.display {
-                ModelViewport(model: display, revision: model.displayRevision, showNose: tool == .transform,
+                ModelViewport(model: display, revision: model.displayRevision, showNose: turning,
                               mode: viewportMode,
-                              overlay: tool == .select || tool == .clean || tool == .add ? model.selectionOverlay : nil,
+                              overlay: tool == .fix || tool == .add ? model.selectionOverlay : nil,
                               overlayRevision: model.selectionRevision,
                               gizmoCenter: selectionHandles ? model.selectionCenter : nil,
                               gizmoMoves: selectionHandles, actions: viewportActions)
@@ -82,7 +81,7 @@ struct EditorView: View {
         .animation(.spring(response: 0.36, dampingFraction: 0.86), value: tool)
         .onAppear { model.load() }
         .onChange(of: tool) { _, new in
-            if new == .sculpt || new == .select || new == .add { model.prepareEngine() }
+            if new == .sculpt || new == .fix || new == .add { model.prepareEngine() }
         }
         .onChange(of: model.notice) { _, new in
             guard let new else { return }
@@ -90,8 +89,14 @@ struct EditorView: View {
             model.notice = nil
         }
         .sheet(isPresented: $showExport) { ExportSheet(model: model) }
-        .fullScreenCover(item: Binding(get: { arURL.map(IdentifiedURL.init) }, set: { arURL = $0?.url })) { item in
-            ARPreview(url: item.url).ignoresSafeArea()
+        .confirmationDialog("Delete this model?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                model.deleteScan()
+                onClose()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The model and its photos are removed from this iPhone.")
         }
         .alert("Rename", isPresented: $renaming) {
             TextField("Name", text: $draftName)
@@ -101,46 +106,48 @@ struct EditorView: View {
     }
 
     private var placementHandler: ((SIMD3<Float>, SIMD3<Float>) -> Void)? {
-        switch tool {
-        case .text:
+        guard tool == .decals else { return nil }
+        if model.decalKind == .text {
             guard !labelText.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
             return { point, normal in
                 model.placeLabel(kind: .text, text: labelText, hex: labelHex, size: labelSize / max(model.edits.scale, 1e-4),
                                  at: point, normal: normal)
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
-        case .sticker:
-            return { point, normal in
-                model.placeLabel(kind: .sticker, text: sticker, hex: "#FFFFFF", size: stickerSize / max(model.edits.scale, 1e-4),
-                                 at: point, normal: normal)
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            }
-        default:
-            return nil
+        }
+        return { point, normal in
+            model.placeLabel(kind: .sticker, text: sticker, hex: "#FFFFFF", size: stickerSize / max(model.edits.scale, 1e-4),
+                             at: point, normal: normal)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
     }
 
+    private var turning: Bool { tool == .size && model.sizeMode == .turn }
+
+    private var picking: Bool { tool == .fix && model.fixMode == .pick }
+
     private var placementHint: String? {
         switch tool {
-        case .text: "Tap the model to place your text"
-        case .sticker: "Tap the model to stick it on"
-        case .select: model.selection.isEmpty ? "Paint over the parts you want" : (selectionHandles ? "Drag arrows to move, rings to turn, cubes to size" : nil)
+        case .decals: model.decalKind == .text ? "Tap the model to place your text" : "Tap the model to stick it on"
+        case .fix where picking && model.selection.isEmpty: "Paint over the parts you want"
+        case .fix where selectionHandles, .add where selectionHandles: "Arrows move, rings turn, cubes resize"
+        case .sculpt: "Drag on the model to sculpt"
         default: nil
         }
     }
 
     /// The selection shows move handles instead of the selection brush.
     private var selectionHandles: Bool {
-        (tool == .select || tool == .add) && model.moveSelection && !model.selection.isEmpty
+        (picking || tool == .add) && model.moveSelection && !model.selection.isEmpty
     }
 
     private var viewportMode: ViewportMode {
         if selectionHandles { return .gizmo }
-        return switch tool {
-        case .sculpt: .brush(radius: CGFloat(model.brushSize))
-        case .select: .brush(radius: CGFloat(model.selectSize))
-        case .transform: .gizmo
-        default: .orbit
+        if turning { return .gizmo }
+        switch tool {
+        case .sculpt: return .brush(radius: CGFloat(model.brushSize))
+        case .fix where picking: return .brush(radius: CGFloat(model.selectSize))
+        default: return .orbit
         }
     }
 
@@ -156,6 +163,11 @@ struct EditorView: View {
             actions.onGizmoEnd = { model.endSelectionTransform() }
             return actions
         }
+        if turning {
+            actions.onRotate = { axis, radians in model.rotate(axis: axis, radians: radians) }
+            actions.onStretch = { axis, factor in model.stretch(axis: axis, by: factor) }
+            return actions
+        }
         switch tool {
         case .sculpt:
             actions.onBrush = { point, radius, began in
@@ -163,11 +175,8 @@ struct EditorView: View {
             }
             actions.onBrushDrag = { delta in model.grab(by: delta) }
             actions.onBrushEnd = { model.endStroke() }
-        case .select:
+        case .fix where picking:
             actions.onBrush = { point, radius, began in model.selectStroke(at: point, radius: radius, began: began) }
-        case .transform:
-            actions.onRotate = { axis, radians in model.rotate(axis: axis, radians: radians) }
-            actions.onStretch = { axis, factor in model.stretch(axis: axis, by: factor) }
         default:
             break
         }
@@ -198,7 +207,7 @@ struct EditorView: View {
                     .glassCapsule()
             }
             Spacer(minLength: 0)
-            if model.isWorking { ProgressView().tint(.white) }
+            if model.isWorking { ProgressView().tint(.white).frame(width: 24) }
             Button { model.undo() } label: {
                 Image(systemName: "arrow.uturn.backward").font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
                     .frame(width: 44, height: 44).glassCircle()
@@ -215,16 +224,18 @@ struct EditorView: View {
             .opacity(model.canRedo ? 1 : 0.4)
             .accessibilityLabel("Redo")
             .accessibilityIdentifier("redo")
-            Button {
-                Task {
-                    do { arURL = try await model.export(.usdz) } catch { toast = "Couldn't open AR" }
+            Menu {
+                Button { openAR() } label: { Label("View in AR", systemImage: "arkit") }
+                Button { draftName = model.scan.name; renaming = true } label: { Label("Rename", systemImage: "pencil") }
+                if !model.scan.isSample {
+                    Button(role: .destructive) { confirmDelete = true } label: { Label("Delete model", systemImage: "trash") }
                 }
             } label: {
-                Image(systemName: "arkit").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                Image(systemName: "ellipsis").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
                     .frame(width: 44, height: 44).glassCircle()
             }
-            .accessibilityLabel("View in AR")
-            .accessibilityIdentifier("arButton")
+            .accessibilityLabel("More")
+            .accessibilityIdentifier("editorMenu")
             Button { showExport = true } label: {
                 Image(systemName: "square.and.arrow.up").font(.system(size: 17, weight: .semibold)).foregroundStyle(.black)
                     .frame(width: 44, height: 44)
@@ -257,34 +268,8 @@ struct EditorView: View {
     }
 
     private var dock: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 6) {
-                ForEach(EditorTool.Group.allCases) { item in
-                    let selected = group == item
-                    Button {
-                        guard group != item else { return }
-                        group = item
-                        if let current = tool, current.group != item { tool = nil }
-                        UISelectionFeedbackGenerator().selectionChanged()
-                    } label: {
-                        Text(item.title)
-                            .font(.system(size: 13, weight: .bold, design: .rounded))
-                            .foregroundStyle(selected ? .black : .white)
-                            .padding(.horizontal, 16).frame(height: 30)
-                            .background(Capsule().fill(selected ? Color.white : Color.white.opacity(0.1)))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("group.\(item.rawValue)")
-                }
-            }
-            toolRow
-        }
-        .disabled(model.display == nil)
-    }
-
-    private var toolRow: some View {
-        HStack(spacing: 2) {
-            ForEach(EditorTool.tools(in: group)) { item in
+        HStack(spacing: 0) {
+            ForEach(EditorTool.allCases) { item in
                 let selected = tool == item
                 Button {
                     tool = selected ? nil : item
@@ -293,6 +278,7 @@ struct EditorView: View {
                     VStack(spacing: 4) {
                         Image(systemName: item.symbol).font(.system(size: 17, weight: .semibold))
                         Text(item.title).font(.system(size: 10, weight: .semibold, design: .rounded))
+                            .lineLimit(1).minimumScaleFactor(0.8)
                     }
                     .foregroundStyle(selected ? Theme.accent : .white)
                     .frame(maxWidth: .infinity).frame(height: 54)
@@ -305,6 +291,18 @@ struct EditorView: View {
         }
         .padding(5)
         .glassCapsule()
+        .disabled(model.display == nil)
+    }
+
+    private func openAR() {
+        Task {
+            do {
+                let url = try await model.export(.usdz)
+                ARQuickLook.present(url)
+            } catch {
+                toast = "Couldn't open AR"
+            }
+        }
     }
 }
 
@@ -313,29 +311,29 @@ struct IdentifiedURL: Identifiable {
     var id: String { url.path }
 }
 
-/// AR Quick Look at real size, so a scanned car shows up life size in the driveway.
-struct ARPreview: UIViewControllerRepresentable {
-    let url: URL
-    @Environment(\.dismiss) private var dismiss
+/// AR Quick Look at real size, so a scanned car shows up life size in the driveway. Presented by UIKit itself
+/// so its own close button works.
+@MainActor
+enum ARQuickLook {
+    private static var source: Source?
 
-    func makeUIViewController(context: Context) -> UINavigationController {
+    static func present(_ url: URL) {
+        guard let root = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController else { return }
+        var top = root
+        while let presented = top.presentedViewController { top = presented }
         let controller = QLPreviewController()
-        controller.dataSource = context.coordinator
-        controller.delegate = context.coordinator
-        controller.navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { _ in
-            context.coordinator.close()
-        })
-        return UINavigationController(rootViewController: controller)
+        let source = Source(url: url)
+        Self.source = source
+        controller.dataSource = source
+        controller.delegate = source
+        controller.modalPresentationStyle = .fullScreen
+        top.present(controller, animated: true)
     }
 
-    func updateUIViewController(_ controller: UINavigationController, context: Context) {}
-
-    func makeCoordinator() -> Coordinator { Coordinator(url: url, close: { dismiss() }) }
-
-    final class Coordinator: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
+    final class Source: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
         let url: URL
-        let close: () -> Void
-        init(url: URL, close: @escaping () -> Void) { self.url = url; self.close = close }
+        init(url: URL) { self.url = url }
 
         func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
 
@@ -345,6 +343,8 @@ struct ARPreview: UIViewControllerRepresentable {
             return item
         }
 
-        func previewControllerDidDismiss(_ controller: QLPreviewController) { close() }
+        func previewControllerDidDismiss(_ controller: QLPreviewController) {
+            Task { @MainActor in ARQuickLook.source = nil }
+        }
     }
 }
