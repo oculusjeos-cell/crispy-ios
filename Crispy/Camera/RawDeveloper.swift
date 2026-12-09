@@ -110,7 +110,7 @@ enum RawDeveloper {
         average.extent = small.extent
         guard let pixel = average.outputImage else { return 0 }
         var rgba = [UInt8](repeating: 0, count: 4)
-        context.render(pixel, toBitmap: &rgba, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+        context.render(pixel, toBitmap: &rgba, rowBytes: 4, bounds: CGRect(origin: pixel.extent.origin, size: CGSize(width: 1, height: 1)),
                        format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
         let mean = (0.2126 * Float(rgba[0]) + 0.7152 * Float(rgba[1]) + 0.0722 * Float(rgba[2])) / 255
         return exposureLift(meanBrightness: mean)
