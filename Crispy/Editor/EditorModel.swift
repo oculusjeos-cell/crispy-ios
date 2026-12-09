@@ -584,7 +584,9 @@ final class EditorModel: ObservableObject {
         perform { base, frame in
             let shown = CrispyModel(parts: base.parts.map { MeshOps.transformed($0, by: frame) }).bounds
             var part = primitive.part()
-            let place = SIMD3<Float>(shown.isEmpty ? 0 : shown.max.x + size * 0.7, max(shown.min.y, 0), shown.isEmpty ? 0 : shown.center.z)
+            let placeX: Float = shown.max.x + size * 0.7
+            let placeY: Float = max(shown.min.y, 0)
+            let place = SIMD3<Float>(placeX, placeY, shown.center.z)
             part.positions = part.positions.map { frame.invert($0 * size + place) }
             var model = base
             let first = model.triangleCount

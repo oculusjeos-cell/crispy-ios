@@ -24,18 +24,10 @@ enum Primitive: String, CaseIterable, Identifiable {
         var part: MeshPart
         switch self {
         case .cube: part = Self.cube(segments: 8)
-        case .sphere: part = Self.lathe(profile: (0...24).map { i in
-                let a = Float.pi * Float(i) / 24
-                return SIMD2(sin(a) * 0.5, 0.5 - cos(a) * 0.5)
-            }, sides: 40)
-        case .cylinder: part = Self.lathe(profile: [SIMD2(0, 0)] + (0...8).map { SIMD2(0.5, Float($0) / 8) } + [SIMD2(0, 1)],
-                                          sides: 40)
-        case .cone: part = Self.lathe(profile: [SIMD2(0, 0)] + (0...10).map { SIMD2(0.5 * (1 - Float($0) / 10), Float($0) / 10) },
-                                      sides: 40)
-        case .torus: part = Self.lathe(profile: (0...24).map { i in
-                let a = 2 * Float.pi * Float(i) / 24
-                return SIMD2(0.35 + 0.15 * cos(a), 0.15 + 0.15 * sin(a))
-            }, sides: 48)
+        case .sphere: part = Self.lathe(profile: Self.sphereProfile(), sides: 40)
+        case .cylinder: part = Self.lathe(profile: Self.cylinderProfile(), sides: 40)
+        case .cone: part = Self.lathe(profile: Self.coneProfile(), sides: 40)
+        case .torus: part = Self.lathe(profile: Self.torusProfile(), sides: 48)
         case .plane: part = Self.grid(segments: 16)
         }
         part.name = "shape"
@@ -45,6 +37,48 @@ enum Primitive: String, CaseIterable, Identifiable {
         return part
     }
 
+    static func sphereProfile() -> [SIMD2<Float>] {
+        var out: [SIMD2<Float>] = []
+        for i in 0...24 {
+            let a: Float = Float.pi * Float(i) / 24
+            let radius: Float = sin(a) * 0.5
+            let height: Float = 0.5 - cos(a) * 0.5
+            out.append(SIMD2(radius, height))
+        }
+        return out
+    }
+
+    static func cylinderProfile() -> [SIMD2<Float>] {
+        var out: [SIMD2<Float>] = [SIMD2(0, 0)]
+        for i in 0...8 {
+            let height: Float = Float(i) / 8
+            out.append(SIMD2(0.5, height))
+        }
+        out.append(SIMD2(0, 1))
+        return out
+    }
+
+    static func coneProfile() -> [SIMD2<Float>] {
+        var out: [SIMD2<Float>] = [SIMD2(0, 0)]
+        for i in 0...10 {
+            let height: Float = Float(i) / 10
+            let radius: Float = 0.5 * (1 - height)
+            out.append(SIMD2(radius, height))
+        }
+        return out
+    }
+
+    static func torusProfile() -> [SIMD2<Float>] {
+        var out: [SIMD2<Float>] = []
+        for i in 0...24 {
+            let a: Float = 2 * Float.pi * Float(i) / 24
+            let radius: Float = 0.35 + 0.15 * cos(a)
+            let height: Float = 0.15 + 0.15 * sin(a)
+            out.append(SIMD2(radius, height))
+        }
+        return out
+    }
+
     /// Spins a profile (radius, height) around y. The profile runs bottom to top.
     static func lathe(profile: [SIMD2<Float>], sides: Int) -> MeshPart {
         var part = MeshPart(name: "shape", positions: [], indices: [])
@@ -52,7 +86,9 @@ enum Primitive: String, CaseIterable, Identifiable {
         for (r, point) in profile.enumerated() {
             for s in 0...sides {
                 let a = 2 * Float.pi * Float(s) / Float(sides)
-                part.positions.append(SIMD3(point.x * cos(a), point.y, -point.x * sin(a)))
+                let x: Float = point.x * cos(a)
+                let z: Float = -point.x * sin(a)
+                part.positions.append(SIMD3<Float>(x, point.y, z))
                 part.uvs.append(SIMD2(Float(s) / Float(sides), Float(r) / Float(max(rows - 1, 1))))
             }
         }
@@ -81,7 +117,10 @@ enum Primitive: String, CaseIterable, Identifiable {
             let base = UInt32(part.positions.count)
             for j in 0...n {
                 for i in 0...n {
-                    part.positions.append(origin + u * (Float(i) / Float(n)) + v * (Float(j) / Float(n)))
+                    let fu: Float = Float(i) / Float(n)
+                    let fv: Float = Float(j) / Float(n)
+                    let p: SIMD3<Float> = origin + u * fu + v * fv
+                    part.positions.append(p)
                     part.uvs.append(SIMD2(Float(i) / Float(n), Float(j) / Float(n)))
                 }
             }
