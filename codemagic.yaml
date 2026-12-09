@@ -83,3 +83,14 @@ workflows:
       app_store_connect: codemagic
     environment: *env
     scripts: [*generate, *testflight]
+
+  crispy-beta-check:
+    name: Crispy TestFlight check (compliance, internal testers)
+    instance_type: mac_mini_m2
+    max_build_duration: 10
+    integrations:
+      app_store_connect: codemagic
+    environment: *env
+    scripts:
+      - name: TestFlight report
+        script: bash scripts/codemagic-asc-beta.sh
