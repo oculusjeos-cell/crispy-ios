@@ -233,13 +233,13 @@ struct ScanHomeView: View {
                 captured.status = .captured
                 store.save(captured)
                 self.route = .build(captured)
-            }, onReady: { count in
-                var ready = scan
-                ready.photoCount = count
-                ready.status = .ready
-                ready.failure = nil
-                store.save(ready)
-                self.route = .edit(ready)
+            }, onCaptured: { count in
+                var captured = scan
+                captured.photoCount = count
+                captured.status = .captured
+                captured.failure = nil
+                store.save(captured)
+                self.route = .build(captured)
             }, onCancel: {
                 store.discard(scan)
                 self.route = nil
