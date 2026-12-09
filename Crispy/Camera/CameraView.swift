@@ -356,6 +356,18 @@ struct CameraView: View {
                 .frame(width: 54, height: 54)
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.hairline))
+                .overlay(alignment: .bottomTrailing) {
+                    if camera.developing > 0 {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(.white)
+                            .padding(3)
+                            .background(Circle().fill(Color.black.opacity(0.55)))
+                            .offset(x: 5, y: 5)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
+                .animation(.easeOut(duration: 0.2), value: camera.developing > 0)
             }
             .accessibilityLabel("Open Photos")
             .frame(maxWidth: .infinity)
@@ -368,7 +380,8 @@ struct CameraView: View {
                 }
                 .accessibilityIdentifier("record")
             } else {
-                ShutterButton(isBusy: camera.isCapturing, isCounting: countdown != nil) { shoot() }
+                ShutterButton(isBusy: camera.isCapturing || camera.developing >= CameraController.maxDeveloping,
+                              isCounting: countdown != nil) { shoot() }
                     .accessibilityIdentifier("shutter")
             }
 
