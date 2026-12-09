@@ -227,7 +227,7 @@ struct CameraView: View {
                     showLookPanel = true
                     UISelectionFeedbackGenerator().selectionChanged()
                 }
-                .popover(isPresented: $showLookPanel, arrowEdge: .bottom) {
+                .popover(isPresented: $showLookPanel, arrowEdge: .top) {
                     LookPanel(camera: camera).presentationCompactAdaptation(.popover)
                 }
                 // Top right, clear of the lens row and the pro dials at the bottom.
