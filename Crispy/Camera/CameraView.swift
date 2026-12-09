@@ -25,25 +25,56 @@ struct CameraView: View {
     private var isVideo: Bool { camera.mode == .video }
 
     var body: some View {
-        VStack(spacing: 12) {
-            topBar
-            viewfinder
-            if pro { ProControlsBar(camera: camera, selection: $control).transition(.move(edge: .bottom).combined(with: .opacity)) }
-            Spacer(minLength: 0)
-            lensBar
-            ModeSwitch(selected: isVideo ? .video : .photo) { tab in
-                switch tab {
-                case .scan: onScan()
-                case .photo: camera.setMode(.photo)
-                case .video:
-                    camera.setMode(.video)
-                    if settings.recordAudio { camera.requestMicrophoneIfNeeded() }
+        GeometryReader { geo in
+            let width = geo.size.width
+            let topInset = geo.safeAreaInsets.top
+            // Photo: a 3:4 frame right under the top bar, edge to edge. Video: 9:16 from the top.
+            let frameTop = isVideo ? topInset : topInset + 48
+            let frameHeight = width * (isVideo ? 16.0 / 9.0 : 4.0 / 3.0)
+            let fullHeight = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+            ZStack(alignment: .top) {
+                Color.black
+                viewfinder
+                    .frame(width: width, height: frameHeight)
+                    .offset(y: frameTop)
+                VStack(spacing: 0) {
+                    topBar
+                        .frame(height: 48)
+                        .padding(.top, topInset)
+                        .background(isVideo ? AnyShapeStyle(LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom))
+                                            : AnyShapeStyle(Color.black))
+                    Spacer(minLength: 0)
+                    VStack(spacing: 14) {
+                        ModeSwitch(selected: isVideo ? .video : .photo) { tab in
+                            switch tab {
+                            case .scan: onScan()
+                            case .photo: camera.setMode(.photo)
+                            case .video:
+                                camera.setMode(.video)
+                                if settings.recordAudio { camera.requestMicrophoneIfNeeded() }
+                            }
+                        }
+                        shutterRow
+                    }
+                    .padding(.top, 12)
+                    .padding(.bottom, max(geo.safeAreaInsets.bottom, 12))
+                    .frame(maxWidth: .infinity)
+                    .background(isVideo ? Color.black.opacity(0.35) : Color.clear)
                 }
+                .frame(height: fullHeight)
+                // Lenses float on the bottom edge of the picture; pro controls sit just above them.
+                VStack(spacing: 10) {
+                    if pro { ProControlsBar(camera: camera, selection: $control).transition(.move(edge: .bottom).combined(with: .opacity)) }
+                    lensBar
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: isVideo ? fullHeight - max(geo.safeAreaInsets.bottom, 12) - 150 : frameTop + frameHeight - 12,
+                       alignment: .bottom)
             }
-            shutterRow
+            .ignoresSafeArea()
         }
-        .padding(.bottom, 8)
-        .background(Theme.background.ignoresSafeArea())
+        .statusBarHidden(true)
+        .background(Color.black.ignoresSafeArea())
         .overlay(alignment: .top) {
             if let toast = camera.toast {
                 ToastView(text: toast)
@@ -78,7 +109,7 @@ struct CameraView: View {
     // MARK: Top bar
 
     private var topBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             if camera.isRecording, let start = camera.recordingStarted {
                 Spacer()
                 RecordingClock(start: start)
@@ -102,8 +133,8 @@ struct CameraView: View {
                     }
                     .accessibilityIdentifier("timer")
                 }
+                Spacer(minLength: 0)
                 if isVideo { VideoFormatMenu(camera: camera) } else { PhotoFormatMenu(camera: camera) }
-
                 Spacer(minLength: 0)
 
                 Button {
@@ -112,30 +143,32 @@ struct CameraView: View {
                     UISelectionFeedbackGenerator().selectionChanged()
                 } label: {
                     Text("PRO")
-                        .font(Theme.caps(12))
+                        .font(.system(size: 11, weight: .heavy, design: .rounded))
                         .tracking(0.8)
-                        .foregroundStyle(pro ? .black : .white)
-                        .padding(.horizontal, 12)
-                        .frame(height: 38)
+                        .foregroundStyle(pro ? .black : .white.opacity(0.9))
+                        .padding(.horizontal, 7)
+                        .frame(height: 20)
                         .background(Capsule().fill(pro ? Theme.accent : .clear))
-                        .glassCapsule()
+                        .overlay(Capsule().stroke(pro ? .clear : .white.opacity(0.7), lineWidth: 1.2))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("proToggle")
 
                 Button { showSettings = true } label: {
                     Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 17, weight: .medium))
                         .foregroundStyle(.white)
-                        .frame(width: 38, height: 38)
-                        .glassCircle()
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("cameraSettings")
                 .accessibilityLabel("Camera settings")
             }
         }
-        .frame(height: 40)
-        .padding(.horizontal, 14)
-        .padding(.top, 4)
+        .padding(.horizontal, 12)
     }
 
     // MARK: Viewfinder
@@ -190,8 +223,9 @@ struct CameraView: View {
                 .popover(isPresented: $showLookPanel, arrowEdge: .bottom) {
                     LookPanel(camera: camera).presentationCompactAdaptation(.popover)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                .padding(12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: isVideo ? .topLeading : .bottomLeading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, isVideo ? 70 : 64)
             }
             if showZoom {
                 Text(zoomText)
@@ -222,11 +256,7 @@ struct CameraView: View {
         .background(GeometryReader { geo in
             Color.clear.onAppear { viewfinderSize = geo.size }.onChange(of: geo.size) { _, s in viewfinderSize = s }
         })
-        .aspectRatio(isVideo ? 9.0 / 16.0 : 3.0 / 4.0, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .stroke(camera.isRecording ? Color.red.opacity(0.9) : .clear, lineWidth: 2))
-        .padding(.horizontal, 6)
+        .clipped()
         // A container, so the buttons inside keep their own identifiers.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("viewfinder")
@@ -338,19 +368,19 @@ struct CameraView: View {
                     UISelectionFeedbackGenerator().selectionChanged()
                 } label: {
                     Text(zoomed ? zoomText : selected ? "\(option.label)×" : option.label)
-                        .font(.system(size: selected ? 14 : 12, weight: .bold, design: .rounded))
+                        .font(.system(size: selected ? 13 : 11, weight: .semibold, design: .rounded))
                         .foregroundStyle(selected ? Theme.accent : .white)
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
-                        .frame(width: selected ? 44 : 36, height: selected ? 44 : 36)
-                        .background(Circle().fill(Color.black.opacity(0.35)))
+                        .frame(width: selected ? 38 : 30, height: selected ? 38 : 30)
+                        .background(Circle().fill(Color.black.opacity(selected ? 0.5 : 0.3)))
+                        .frame(width: 42, height: 42)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(option.label) times")
             }
         }
-        .padding(5)
-        .glassCapsule()
         .animation(.spring(response: 0.3, dampingFraction: 0.8), value: camera.lens)
     }
 
@@ -373,9 +403,9 @@ struct CameraView: View {
                         Color.white.opacity(0.08)
                     }
                 }
-                .frame(width: 54, height: 54)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.hairline))
+                .frame(width: 46, height: 46)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(.white.opacity(0.25), lineWidth: 1))
                 .overlay(alignment: .bottomTrailing) {
                     if camera.developing > 0 {
                         ProgressView()
@@ -410,11 +440,11 @@ struct CameraView: View {
                 UISelectionFeedbackGenerator().selectionChanged()
             } label: {
                 Image(systemName: "arrow.triangle.2.circlepath")
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(.white)
                     .rotationEffect(.degrees(camera.isFront ? 180 : 0))
-                    .frame(width: 54, height: 54)
-                    .glassCircle()
+                    .frame(width: 46, height: 46)
+                    .background(Circle().fill(.white.opacity(0.12)))
             }
             .accessibilityIdentifier("flip")
             .accessibilityLabel("Switch camera")
@@ -465,18 +495,18 @@ struct RoundIcon: View {
         Button(action: action) {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: symbol)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(active ? Theme.accent : .white)
                     .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 38, height: 38)
-                    .glassCircle()
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
                 if let badge {
                     Text(badge)
                         .font(.system(size: 9, weight: .heavy, design: .rounded))
                         .foregroundStyle(.black)
                         .frame(minWidth: 15, minHeight: 15)
                         .background(Circle().fill(Theme.accent))
-                        .offset(x: 3, y: -3)
+                        .offset(x: -4, y: 6)
                 }
             }
         }
@@ -493,14 +523,15 @@ struct FormatChip: View {
     var body: some View {
         HStack(spacing: 5) {
             if let symbol { Image(systemName: symbol).font(.system(size: 11, weight: .bold)) }
-            Text(title).font(Theme.caps(12)).tracking(0.6)
-            Text(detail).font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.6))
+            Text(title).font(.system(size: 12, weight: .bold, design: .rounded)).tracking(0.8)
+            Text(detail).font(.system(size: 12, weight: .medium, design: .rounded)).foregroundStyle(.white.opacity(0.55))
+            Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(.white.opacity(0.5))
         }
         .lineLimit(1)
         .foregroundStyle(.white)
-        .padding(.horizontal, 12)
-        .frame(height: 38)
-        .glassCapsule()
+        .padding(.horizontal, 10)
+        .frame(height: 44)
+        .contentShape(Rectangle())
     }
 }
 
@@ -709,28 +740,35 @@ enum ModeTab: String, CaseIterable {
 struct ModeSwitch: View {
     var selected: ModeTab
     var onSelect: (ModeTab) -> Void
+    @Namespace private var pill
 
     var body: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: 2) {
             ForEach(ModeTab.allCases, id: \.self) { tab in
                 Button {
                     guard tab != selected else { return }
                     UISelectionFeedbackGenerator().selectionChanged()
                     onSelect(tab)
                 } label: {
-                    Text(tab.title.uppercased())
-                        .font(Theme.caps(13))
-                        .tracking(1.4)
-                        .foregroundStyle(tab == selected ? Theme.accent : .white.opacity(0.65))
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 8)
-                        .contentShape(Rectangle())
+                    Text(tab.title)
+                        .font(.system(size: 14, weight: tab == selected ? .semibold : .medium, design: .rounded))
+                        .foregroundStyle(tab == selected ? Theme.accent : .white.opacity(0.7))
+                        .padding(.horizontal, 14)
+                        .frame(height: 32)
+                        .background {
+                            if tab == selected {
+                                Capsule().fill(.white.opacity(0.14)).matchedGeometryEffect(id: "pill", in: pill)
+                            }
+                        }
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("mode\(tab.rawValue.capitalized)")
             }
         }
-        .padding(.vertical, 2)
+        .padding(3)
+        .background(Capsule().fill(.white.opacity(0.06)))
+        .animation(.spring(response: 0.32, dampingFraction: 0.82), value: selected)
     }
 }
 
@@ -892,9 +930,11 @@ struct SmartBadge: View {
                     .contentTransition(.interpolate)
             }
             .foregroundStyle(on && scene != .general ? Theme.accent : .white)
-            .padding(.horizontal, 10)
-            .frame(height: 28)
-            .glassCapsule()
+            .padding(.horizontal, 9)
+            .frame(height: 24)
+            .background(Capsule().fill(.black.opacity(0.4)))
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
             .animation(.spring(response: 0.35, dampingFraction: 0.8), value: scene)
         }
         .buttonStyle(.plain)
