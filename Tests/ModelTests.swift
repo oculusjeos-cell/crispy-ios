@@ -263,6 +263,21 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(bins, [0, 0.5, 1])
     }
 
+    func testAutoExposureLiftsDarkShotsOnly() {
+        XCTAssertEqual(RawDeveloper.exposureLift(meanBrightness: 0.5), 0, "bright shots are left alone")
+        XCTAssertEqual(RawDeveloper.exposureLift(meanBrightness: 0.001), 0, "black frames are left alone")
+        let dim = RawDeveloper.exposureLift(meanBrightness: 0.25)
+        XCTAssertGreaterThan(dim, 0.5)
+        XCTAssertLessThanOrEqual(dim, 0.7)
+        XCTAssertLessThan(RawDeveloper.exposureLift(meanBrightness: 0.38), dim)
+        XCTAssertEqual(RawDeveloper.exposureLift(meanBrightness: 0.05), 0.7, accuracy: 1e-6, "lift is capped")
+        // Looks start from Apple's rendering: no look cuts its shadow lift or tone mapping hard.
+        for look in Look.allCases {
+            XCTAssertGreaterThanOrEqual(look.recipe.shadowBoost, 0.85)
+            XCTAssertGreaterThanOrEqual(look.recipe.localToneMap, 0.8)
+        }
+    }
+
     func testLooksDiffer() {
         XCTAssertEqual(Set(Look.allCases.map { "\($0.recipe)" }).count, Look.allCases.count)
         XCTAssertEqual(Look.mono.recipe.saturation, 0)

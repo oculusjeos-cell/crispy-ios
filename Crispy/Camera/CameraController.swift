@@ -31,6 +31,8 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
     @Published private(set) var lens: LensOption?
     @Published private(set) var isFront = false
     @Published private(set) var isCapturing = false
+    /// Shots still being developed and saved in the background.
+    @Published private(set) var developing = 0
     @Published private(set) var lastThumbnail: UIImage?
     @Published private(set) var histogram: [Float] = Array(repeating: 0, count: 48)
     /// Focus peaking and zebra stripes, drawn over the viewfinder.
@@ -712,8 +714,13 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
 
     // MARK: Photo capture
 
+    /// Most shots allowed to wait for developing at once; each 48 MP RAW holds a lot of memory.
+    static let maxDeveloping = 3
+
+    var canShoot: Bool { isAvailable && !isCapturing && developing < Self.maxDeveloping }
+
     func capture() {
-        guard isAvailable, !isCapturing else { return }
+        guard canShoot else { return }
         isCapturing = true
         let look = self.look, settings = self.settings
         let angle = Self.captureAngle(for: UIDevice.current.orientation)
@@ -851,6 +858,11 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
         DispatchQueue.main.async { NotificationCenter.default.post(name: .crispyShutterFired, object: nil) }
     }
 
+    /// The sensor is done: free the shutter for the next shot while this one finishes in the background.
+    func photoOutput(_ output: AVCapturePhotoOutput, didCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
+        DispatchQueue.main.async { self.isCapturing = false }
+    }
+
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         pendingLock.lock()
         let job = pending.removeValue(forKey: photo.resolvedSettings.uniqueID)
@@ -861,25 +873,29 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
             return
         }
         let isRaw = photo.isRawPhoto
+        // Show the shot right away from the file's embedded preview, then develop and save behind the scenes.
+        let quick = RawDeveloper.thumbnail(data, fast: true)
+        DispatchQueue.main.async { self.developing += 1 }
+        finishCapture(thumbnail: quick, message: nil)
         developQueue.async {
+            defer { DispatchQueue.main.async { self.developing = max(0, self.developing - 1) } }
             do {
                 if isRaw && format != .crispy {
                     // ProRAW or sensor RAW: keep the DNG exactly as captured.
-                    self.finishCapture(thumbnail: RawDeveloper.thumbnail(data), message: nil)
                     PhotoSaver.save(data, type: "com.adobe.raw-image", raw: nil) { error in
                         if let error { DispatchQueue.main.async { self.toast = error } }
                     }
                     return
                 }
-                let processed = isRaw ? try RawDeveloper.develop(data, look: look) : data
-                let thumbnail = RawDeveloper.thumbnail(processed)
-                // The thumbnail shows right away; saving finishes in the background.
-                self.finishCapture(thumbnail: thumbnail, message: nil)
+                let processed = try autoreleasepool { try isRaw ? RawDeveloper.develop(data, look: look) : data }
+                if isRaw, let developed = RawDeveloper.thumbnail(processed, fast: true) {
+                    DispatchQueue.main.async { self.lastThumbnail = UIImage(cgImage: developed) }
+                }
                 PhotoSaver.save(processed, type: nil, raw: isRaw && keepRAW ? data : nil) { error in
                     if let error { DispatchQueue.main.async { self.toast = error } }
                 }
             } catch {
-                self.finishCapture(thumbnail: nil, message: "Couldn't develop that photo.")
+                DispatchQueue.main.async { self.toast = "Couldn't develop that photo." }
             }
         }
     }
