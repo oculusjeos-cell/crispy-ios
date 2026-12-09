@@ -61,7 +61,8 @@ enum RawDeveloper {
     enum DevelopError: Error { case unreadable, encode }
 
     /// Develops DNG data (Apple ProRAW or Bayer RAW) into a full size HEIC.
-    static func develop(_ dng: Data, look: Look, scene: SmartScene = .general, quality: Double = 0.9) throws -> Data {
+    static func develop(_ dng: Data, look: Look, scene: SmartScene = .general, intensity: Float = 1, enhanced: Bool = true,
+                        quality: Double = 0.9) throws -> Data {
         guard let raw = CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image") else {
             throw DevelopError.unreadable
         }
@@ -71,7 +72,8 @@ enum RawDeveloper {
         }
         raw.exposure += min(autoExposure(raw), scene.maxLift)
         guard let developed = raw.outputImage else { throw DevelopError.unreadable }
-        let styled = SceneLook.apply(scene, to: developed, mono: look == .mono, context: context)
+        let styled = SceneLook.apply(scene, to: developed, mono: look == .mono, context: context,
+                                     intensity: intensity, enhanced: enhanced)
         let image = finish(styled, recipe: look.recipe)
         let space = CGColorSpace(name: look == .mono ? CGColorSpace.sRGB : CGColorSpace.displayP3)!
         let options: [CIImageRepresentationOption: Any] = [
@@ -164,8 +166,64 @@ enum RawDeveloper {
 /// Scene looks for Smart mode, applied after the RAW develop. Sky changes go through a sky mask so the ground
 /// and people stay natural.
 enum SceneLook {
-    static func apply(_ scene: SmartScene, to image: CIImage, mono: Bool, context: CIContext) -> CIImage {
-        guard scene != .general, !image.extent.isInfinite, image.extent.width > 16 else { return image }
+    /// The scene look at a strength (0 none, 1 full). Enhanced also gives general scenes a little pop.
+    static func apply(_ scene: SmartScene, to image: CIImage, mono: Bool, context: CIContext,
+                      intensity: Float = 1, enhanced: Bool = true) -> CIImage {
+        guard intensity > 0.01, !image.extent.isInfinite, image.extent.width > 16 else { return image }
+        let styled: CIImage
+        if scene == .general {
+            guard enhanced else { return image }
+            styled = image.vibrance(0.1).clarity(radius: 18 * image.extent.width / 4000, amount: 0.15).cropped(to: image.extent)
+        } else {
+            styled = fullLook(scene, to: image, mono: mono, context: context)
+        }
+        return mix(image, styled, intensity)
+    }
+
+    /// Blends from `base` (0) to `styled` (1).
+    static func mix(_ base: CIImage, _ styled: CIImage, _ amount: Float) -> CIImage {
+        guard amount < 0.999 else { return styled }
+        let f = CIFilter.dissolveTransition()
+        f.inputImage = base
+        f.targetImage = styled
+        f.time = amount
+        return f.outputImage?.cropped(to: base.extent) ?? styled
+    }
+
+    /// A light version of the scene look for the live viewfinder: same color moves, with a soft top gradient
+    /// standing in for the sky mask so it stays fast.
+    static func preview(_ scene: SmartScene, to image: CIImage, intensity: Float, enhanced: Bool) -> CIImage {
+        guard intensity > 0.01, !image.extent.isInfinite else { return image }
+        let extent = image.extent
+        let styled: CIImage
+        switch scene {
+        case .general:
+            guard enhanced else { return image }
+            styled = image.vibrance(0.1)
+        case .daySky:
+            let sky = image.exposure(-0.3).vibrance(0.2).channels(r: 0.97, g: 1.0, b: 1.04)
+            styled = sky.blended(over: image.vibrance(0.06), mask: topGradient(extent))
+        case .goldenHour:
+            let base = image.channels(r: 1.05, g: 1.01, b: 0.93).sCurve()
+            styled = base.exposure(-0.15).vibrance(0.25).blended(over: base, mask: topGradient(extent))
+        case .night:
+            styled = image.saturation(0.75).blended(over: image, mask: topGradient(extent))
+        case .lowLight:
+            return image
+        }
+        return mix(image, styled.cropped(to: extent), intensity)
+    }
+
+    private static func topGradient(_ extent: CGRect) -> CIImage {
+        let g = CIFilter.linearGradient()
+        g.point0 = CGPoint(x: extent.midX, y: extent.maxY)
+        g.point1 = CGPoint(x: extent.midX, y: extent.minY + extent.height * 0.45)
+        g.color0 = CIColor(red: 1, green: 1, blue: 1)
+        g.color1 = CIColor(red: 0, green: 0, blue: 0)
+        return (g.outputImage ?? CIImage(color: .white)).cropped(to: extent)
+    }
+
+    private static func fullLook(_ scene: SmartScene, to image: CIImage, mono: Bool, context: CIContext) -> CIImage {
         let extent = image.extent
         let mask = skyMask(for: image, scene: scene, context: context)
         let px = extent.width / 4000

@@ -1,4 +1,5 @@
 import CoreImage
+import Metal
 import XCTest
 @testable import Crispy
 
@@ -156,5 +157,55 @@ final class SmartSceneTests: XCTestCase {
         let afterStack = NightStacker.difference(stacked.cropped(to: inner), truth, scale: 1, context: context)
         XCTAssertLessThan(afterStack, single * 0.8, "stacked frames line up and noise drops (single \(single), stacked \(afterStack))")
         XCTAssertEqual(NightStacker.frameCount(sensorRAW: true), 8)
+    }
+
+    func testLookStrengthAndStyle() {
+        var s = CameraSettings()
+        XCTAssertEqual(s.lookIntensity, 0.8, accuracy: 1e-6)
+        s.enhanced = false
+        XCTAssertLessThan(s.lookIntensity, 0.5)
+        s.strength = 0
+        XCTAssertEqual(s.lookIntensity, 0)
+    }
+
+    func testPreviewAndStrengthKeepTheFrame() {
+        let w = 120, h = 90
+        let image = CIImage(bitmapData: Data(skyPicture(width: w, height: h)), bytesPerRow: w * 4,
+                            size: CGSize(width: w, height: h), format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        for scene in SmartScene.allCases {
+            XCTAssertEqual(SceneLook.preview(scene, to: image, intensity: 0.8, enhanced: true).extent, image.extent)
+        }
+        // Strength 0 leaves the picture alone.
+        XCTAssertTrue(SceneLook.apply(.daySky, to: image, mono: false, context: RawDeveloper.sharedContext, intensity: 0) === image)
+        XCTAssertTrue(SceneLook.preview(.goldenHour, to: image, intensity: 0, enhanced: true) === image)
+        // Natural general scenes are untouched; Enhanced ones get a little pop.
+        XCTAssertTrue(SceneLook.apply(.general, to: image, mono: false, context: RawDeveloper.sharedContext, enhanced: false) === image)
+    }
+
+    func testLiveLookRendersUpright() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("No Metal here") }
+        let w = 8, h = 8
+        // Top half red, bottom half blue (first bitmap row is the top).
+        var px = [UInt8](repeating: 255, count: w * h * 4)
+        for y in 0..<h { for x in 0..<w {
+            let i = (y * w + x) * 4
+            if y < h / 2 { px[i] = 255; px[i + 1] = 0; px[i + 2] = 0 } else { px[i] = 0; px[i + 1] = 0; px[i + 2] = 255 }
+        } }
+        let image = CIImage(bitmapData: Data(px), bytesPerRow: w * 4, size: CGSize(width: w, height: h), format: .RGBA8,
+                            colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+        desc.usage = [.shaderWrite, .shaderRead, .renderTarget]
+        desc.storageMode = .shared
+        let texture = try XCTUnwrap(device.makeTexture(descriptor: desc))
+        let context = CIContext(mtlDevice: device)
+        let task = try XCTUnwrap(LiveLookView.render(image, context: context, texture: texture, commandBuffer: nil))
+        _ = try task.waitUntilCompleted()
+        var row0 = [UInt8](repeating: 0, count: w * 4)
+        texture.getBytes(&row0, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, 1), mipmapLevel: 0)
+        // BGRA: the first texture row (top of the screen) must be red.
+        XCTAssertGreaterThan(row0[2], 200, "top row red, got \(Array(row0.prefix(4)))")
+        XCTAssertLessThan(row0[0], 60)
+        let fill = LiveLookView.aspectFill(image, into: CGSize(width: 16, height: 32))
+        XCTAssertEqual(fill.extent, CGRect(x: 0, y: 0, width: 16, height: 32))
     }
 }

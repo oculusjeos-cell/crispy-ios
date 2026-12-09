@@ -12,7 +12,8 @@ enum NightStacker {
     static func frameCount(sensorRAW: Bool) -> Int { sensorRAW ? 8 : 4 }
 
     /// Develops each DNG the same way, stacks them and finishes with the night look.
-    static func develop(_ dngs: [Data], look: Look, quality: Double = 0.9) throws -> Data {
+    static func develop(_ dngs: [Data], look: Look, intensity: Float = 1, enhanced: Bool = true,
+                        quality: Double = 0.9) throws -> Data {
         let context = RawDeveloper.sharedContext
         var frames: [CIImage] = []
         for dng in dngs {
@@ -24,7 +25,8 @@ enum NightStacker {
         }
         guard !frames.isEmpty else { throw StackError.noFrames }
         let stacked = stack(frames, context: context)
-        let styled = SceneLook.apply(.night, to: stacked, mono: look == .mono, context: context)
+        let styled = SceneLook.apply(.night, to: stacked, mono: look == .mono, context: context,
+                                     intensity: max(intensity, 0.5), enhanced: enhanced)
         let image = RawDeveloper.finish(styled, recipe: look.recipe)
         let space = CGColorSpace(name: look == .mono ? CGColorSpace.sRGB : CGColorSpace.displayP3)!
         let options: [CIImageRepresentationOption: Any] = [
