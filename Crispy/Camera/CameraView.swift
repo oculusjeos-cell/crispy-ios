@@ -6,13 +6,22 @@ struct CameraView: View {
     var onScan: () -> Void
 
     @StateObject private var level = LevelMeter()
-    @AppStorage("camera.grid") private var showGrid = true
-    @AppStorage("camera.level") private var showLevel = true
     @AppStorage("camera.pro") private var pro = false
     @State private var control: ProControl?
     @State private var focusPoint: CGPoint?
+    @State private var focusTouch = 0
+    @State private var viewfinderSize: CGSize = .zero
+    @State private var dragStartBias: Float?
+    @State private var showEV = false
+    @State private var pinchStart: CGFloat?
+    @State private var showZoom = false
+    @State private var countdown: Int?
+    @State private var countdownTask: Task<Void, Never>?
     @State private var blink = false
     @State private var showSettings = false
+
+    private var settings: CameraSettings { camera.settings }
+    private var isVideo: Bool { camera.mode == .video }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -21,7 +30,15 @@ struct CameraView: View {
             if pro { ProControlsBar(camera: camera, selection: $control).transition(.move(edge: .bottom).combined(with: .opacity)) }
             Spacer(minLength: 0)
             lensBar
-            ModeSwitch(isScan: false, onPhoto: {}, onScan: onScan)
+            ModeSwitch(selected: isVideo ? .video : .photo) { tab in
+                switch tab {
+                case .scan: onScan()
+                case .photo: camera.setMode(.photo)
+                case .video:
+                    camera.setMode(.video)
+                    if settings.recordAudio { camera.requestMicrophoneIfNeeded() }
+                }
+            }
             shutterRow
         }
         .padding(.bottom, 8)
@@ -38,81 +55,85 @@ struct CameraView: View {
         }
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: pro)
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: control)
+        .animation(.spring(response: 0.42, dampingFraction: 0.84), value: camera.mode)
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: camera.isRecording)
         .sheet(isPresented: $showSettings) { CameraSettingsView(camera: camera) }
-        .onAppear { camera.start(); level.start() }
-        .onDisappear { level.stop() }
+        .onAppear { camera.start(); level.start(); updatePeaking() }
+        .onDisappear { level.stop(); countdownTask?.cancel() }
+        .onChange(of: control) { _, _ in updatePeaking() }
+        .onChange(of: camera.manualFocus) { _, _ in updatePeaking() }
+        .onChange(of: camera.settings.peaking) { _, _ in updatePeaking() }
+        .onChange(of: camera.focusResetCount) { _, _ in withAnimation { focusPoint = nil } }
         .onReceive(NotificationCenter.default.publisher(for: .crispyShutterFired)) { _ in
             blink = true
             withAnimation(.easeOut(duration: 0.22)) { blink = false }
         }
     }
 
+    private func updatePeaking() {
+        camera.wantsPeaking = settings.peaking && (camera.manualFocus || control == .focus)
+    }
+
     // MARK: Top bar
 
     private var topBar: some View {
-        HStack(spacing: 10) {
-            Menu {
-                Picker("Look", selection: $camera.look) {
-                    ForEach(Look.allCases) { look in Label(look.title, systemImage: look.symbol).tag(look) }
+        HStack(spacing: 8) {
+            if camera.isRecording, let start = camera.recordingStarted {
+                Spacer()
+                RecordingClock(start: start)
+                Spacer()
+            } else {
+                if camera.hasFlash || !camera.isAvailable {
+                    RoundIcon(symbol: isVideo ? (settings.flash == .on ? "flashlight.on.fill" : "flashlight.off.fill") : settings.flash.symbol,
+                              active: settings.flash != .off, label: "Flash") {
+                        camera.settings.flash = isVideo ? (settings.flash == .on ? .off : .on) : settings.flash.next
+                        UISelectionFeedbackGenerator().selectionChanged()
+                    }
+                    .accessibilityIdentifier("flash")
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: camera.look.symbol)
-                    Text(camera.look.title)
+                if !isVideo {
+                    RoundIcon(symbol: "timer", active: settings.timer > 0,
+                              badge: settings.timer > 0 ? "\(settings.timer)" : nil, label: "Timer") {
+                        let all = CameraSettings.timers
+                        let i = all.firstIndex(of: settings.timer) ?? 0
+                        camera.settings.timer = all[(i + 1) % all.count]
+                        UISelectionFeedbackGenerator().selectionChanged()
+                    }
+                    .accessibilityIdentifier("timer")
                 }
-                .font(.system(size: 14, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .frame(height: 38)
-                .glassCapsule()
-            }
-            .accessibilityIdentifier("lookMenu")
+                if isVideo { VideoFormatMenu(camera: camera) } else { PhotoFormatMenu(camera: camera) }
 
-            if let raw = camera.rawLabel {
+                Spacer(minLength: 0)
+
                 Button {
-                    camera.keepRAW.toggle()
-                    camera.toast = camera.keepRAW ? "Saving a \(raw) copy with each photo" : "\(raw) copy off"
+                    pro.toggle()
+                    if !pro { control = nil }
+                    UISelectionFeedbackGenerator().selectionChanged()
                 } label: {
-                    Text(raw)
+                    Text("PRO")
                         .font(Theme.caps(12))
                         .tracking(0.8)
-                        .foregroundStyle(camera.keepRAW ? .black : .white)
+                        .foregroundStyle(pro ? .black : .white)
                         .padding(.horizontal, 12)
                         .frame(height: 38)
-                        .background(Capsule().fill(camera.keepRAW ? Theme.accent : .clear))
+                        .background(Capsule().fill(pro ? Theme.accent : .clear))
                         .glassCapsule()
                 }
-                .accessibilityIdentifier("rawToggle")
-            }
+                .accessibilityIdentifier("proToggle")
 
-            Spacer()
-
-            Button {
-                pro.toggle()
-                if !pro { control = nil }
-            } label: {
-                Text("PRO")
-                    .font(Theme.caps(12))
-                    .tracking(0.8)
-                    .foregroundStyle(pro ? .black : .white)
-                    .padding(.horizontal, 12)
-                    .frame(height: 38)
-                    .background(Capsule().fill(pro ? Theme.accent : .clear))
-                    .glassCapsule()
+                Button { showSettings = true } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 38, height: 38)
+                        .glassCircle()
+                }
+                .accessibilityIdentifier("cameraSettings")
+                .accessibilityLabel("Camera settings")
             }
-            .accessibilityIdentifier("proToggle")
-
-            Button { showSettings = true } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
-                    .glassCircle()
-            }
-            .accessibilityIdentifier("cameraSettings")
-            .accessibilityLabel("Camera settings")
         }
-        .padding(.horizontal, 16)
+        .frame(height: 40)
+        .padding(.horizontal, 14)
         .padding(.top, 4)
     }
 
@@ -121,38 +142,168 @@ struct CameraView: View {
     private var viewfinder: some View {
         ZStack {
             if camera.isAvailable {
-                CameraPreview(session: camera.session) { point, devicePoint in
-                    camera.focus(at: devicePoint)
-                    focusPoint = point
-                }
+                CameraPreview(session: camera.session, gestures: gestures)
             } else {
                 CameraPlaceholder(authorization: camera.authorization)
             }
-            if showGrid { GridOverlay().allowsHitTesting(false) }
-            if showLevel { LevelLine(roll: level.roll).allowsHitTesting(false) }
-            if let focusPoint {
-                FocusSquare()
-                    .position(focusPoint)
-                    .id(focusPoint)
+            if let overlay = camera.overlay {
+                Image(decorative: overlay, scale: 1)
+                    .resizable()
+                    .interpolation(.none)
+                    .scaledToFill()
                     .allowsHitTesting(false)
-                    .task(id: focusPoint) {
-                        try? await Task.sleep(for: .seconds(1.4))
-                        withAnimation { self.focusPoint = nil }
+                    .blendMode(.screen)
+            }
+            if settings.grid { GridOverlay().allowsHitTesting(false) }
+            if settings.level { LevelLine(roll: level.roll).allowsHitTesting(false) }
+            if let point = focusPoint ?? (showEV ? CGPoint(x: viewfinderSize.width / 2, y: viewfinderSize.height / 2) : nil) {
+                FocusReticle(bias: camera.bias, range: camera.biasRange, locked: camera.aeafLocked,
+                             showSun: showEV || camera.bias != 0 || camera.aeafLocked)
+                    .position(point)
+                    .id(focusTouch)
+                    .allowsHitTesting(false)
+                    .task(id: "\(focusTouch)-\(showEV)-\(camera.aeafLocked)") {
+                        guard !camera.aeafLocked, !showEV else { return }
+                        try? await Task.sleep(for: .seconds(2.2))
+                        if !Task.isCancelled { withAnimation(.easeOut(duration: 0.3)) { focusPoint = nil } }
                     }
             }
-            if pro {
-                HistogramView(bins: camera.histogram)
-                    .frame(width: 96, height: 44)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            VStack {
+                HStack(alignment: .top) {
+                    if pro && settings.histogram {
+                        HistogramView(bins: camera.histogram).frame(width: 96, height: 44)
+                    }
+                    Spacer()
+                }
+                Spacer()
+            }
+            .padding(10)
+            .allowsHitTesting(false)
+            statusBadge
+            if showZoom {
+                Text(zoomText)
+                    .font(Theme.number(22))
+                    .foregroundStyle(Theme.accent)
+                    .padding(.horizontal, 16)
+                    .frame(height: 44)
+                    .glassCapsule(interactive: false)
+                    .transition(.scale(scale: 0.8).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+            if let countdown {
+                Text("\(countdown)")
+                    .font(.system(size: 120, weight: .heavy, design: .rounded))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.5), radius: 12)
+                    .id(countdown)
+                    .transition(.scale(scale: 1.6).combined(with: .opacity))
                     .allowsHitTesting(false)
             }
             Color.black.opacity(blink ? 0.85 : 0).allowsHitTesting(false)
         }
-        .aspectRatio(3.0 / 4.0, contentMode: .fit)
+        .background(GeometryReader { geo in
+            Color.clear.onAppear { viewfinderSize = geo.size }.onChange(of: geo.size) { _, s in viewfinderSize = s }
+        })
+        .aspectRatio(isVideo ? 9.0 / 16.0 : 3.0 / 4.0, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+            .stroke(camera.isRecording ? Color.red.opacity(0.9) : .clear, lineWidth: 2))
         .padding(.horizontal, 6)
         .accessibilityIdentifier("viewfinder")
+    }
+
+    private var gestures: ViewfinderGestures {
+        ViewfinderGestures(
+            onTap: { point, device in
+                camera.focus(at: device, lock: false)
+                focusTouch += 1
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) { focusPoint = point }
+                UISelectionFeedbackGenerator().selectionChanged()
+            },
+            onHold: { point, device in
+                camera.focus(at: device, lock: true)
+                focusTouch += 1
+                withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) { focusPoint = point }
+                UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+            },
+            onDrag: { dy in
+                guard let dy else {
+                    dragStartBias = nil
+                    withAnimation(.easeOut(duration: 0.25)) { showEV = false }
+                    return
+                }
+                let start = dragStartBias ?? camera.bias
+                if dragStartBias == nil {
+                    dragStartBias = start
+                    withAnimation(.easeOut(duration: 0.15)) { showEV = true }
+                }
+                let next = (ExposureMath.bias(start: start, dragY: dy, range: camera.biasRange) * 10).rounded() / 10
+                if Int((next * 3).rounded()) != Int((camera.bias * 3).rounded()) {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
+                if next != camera.bias { camera.setBias(next) }
+            },
+            onPinch: { scale in
+                guard let scale else {
+                    pinchStart = nil
+                    withAnimation(.easeOut(duration: 0.4).delay(0.5)) { showZoom = false }
+                    return
+                }
+                let start = pinchStart ?? camera.zoomFactor
+                if pinchStart == nil {
+                    pinchStart = start
+                    withAnimation(.spring(response: 0.25)) { showZoom = true }
+                }
+                camera.setZoom(ExposureMath.zoom(start: start, scale: scale, range: camera.zoomRange))
+            })
+    }
+
+    private var zoomText: String {
+        let lensZoom = (camera.lens?.zoom ?? 1) / Double(camera.lens?.digitalZoom ?? 1)
+        let z = lensZoom * Double(camera.zoomFactor)
+        return z < 10 ? String(format: "%.1f×", z) : String(format: "%.0f×", z)
+    }
+
+    @ViewBuilder
+    private var statusBadge: some View {
+        VStack {
+            if camera.aeafLocked {
+                Text("AE/AF LOCK")
+                    .font(Theme.caps(11))
+                    .tracking(1.2)
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 10)
+                    .frame(height: 24)
+                    .background(Capsule().fill(Theme.accent))
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            } else if isManual {
+                Button {
+                    camera.resetAll()
+                    control = nil
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: {
+                    HStack(spacing: 5) {
+                        Text("MANUAL").font(Theme.caps(11)).tracking(1.2)
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .heavy))
+                    }
+                    .foregroundStyle(Theme.accent)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .glassCapsule()
+                }
+                .accessibilityIdentifier("resetAuto")
+                .accessibilityLabel("Back to auto")
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+            Spacer()
+        }
+        .padding(.top, 10)
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: camera.aeafLocked)
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: isManual)
+    }
+
+    private var isManual: Bool {
+        camera.manualExposure || camera.manualFocus || camera.manualWhiteBalance || camera.bias != 0
     }
 
     // MARK: Lenses and shutter
@@ -161,13 +312,16 @@ struct CameraView: View {
         HStack(spacing: 6) {
             ForEach(camera.lenses.isEmpty ? Self.placeholderLenses : camera.lenses) { option in
                 let selected = option.id == camera.lens?.id
+                let zoomed = selected && abs(camera.zoomFactor - option.digitalZoom) > 0.05
                 Button {
                     camera.select(option)
                     UISelectionFeedbackGenerator().selectionChanged()
                 } label: {
-                    Text(selected ? "\(option.label)×" : option.label)
+                    Text(zoomed ? zoomText : selected ? "\(option.label)×" : option.label)
                         .font(.system(size: selected ? 14 : 12, weight: .bold, design: .rounded))
                         .foregroundStyle(selected ? Theme.accent : .white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
                         .frame(width: selected ? 44 : 36, height: selected ? 44 : 36)
                         .background(Circle().fill(Color.black.opacity(0.35)))
                 }
@@ -205,41 +359,235 @@ struct CameraView: View {
             }
             .accessibilityLabel("Open Photos")
             .frame(maxWidth: .infinity)
+            .opacity(camera.isRecording ? 0 : 1)
 
-            ShutterButton(isBusy: camera.isCapturing) {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                camera.capture()
+            if isVideo {
+                RecordButton(isRecording: camera.isRecording) {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    camera.toggleRecording()
+                }
+                .accessibilityIdentifier("record")
+            } else {
+                ShutterButton(isBusy: camera.isCapturing, isCounting: countdown != nil) { shoot() }
+                    .accessibilityIdentifier("shutter")
             }
-            .accessibilityIdentifier("shutter")
 
             Button {
-                camera.resetAll()
-                control = nil
-                camera.toast = "Back to auto"
+                camera.flip()
+                UISelectionFeedbackGenerator().selectionChanged()
             } label: {
-                VStack(spacing: 3) {
-                    Text("A").font(Theme.number(20))
-                    CapsLabel("Auto", color: .white.opacity(0.7))
-                }
-                .foregroundStyle(.white)
-                .frame(width: 54, height: 54)
-                .glassCircle()
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .rotationEffect(.degrees(camera.isFront ? 180 : 0))
+                    .frame(width: 54, height: 54)
+                    .glassCircle()
             }
-            .opacity(isManual ? 1 : 0.35)
-            .disabled(!isManual)
-            .accessibilityLabel("Reset to auto")
+            .accessibilityIdentifier("flip")
+            .accessibilityLabel("Switch camera")
             .frame(maxWidth: .infinity)
+            .opacity(camera.isRecording ? 0 : 1)
+            .disabled(camera.isRecording)
+            .animation(.spring(response: 0.4, dampingFraction: 0.7), value: camera.isFront)
         }
         .padding(.horizontal, 20)
     }
 
-    private var isManual: Bool {
-        camera.manualExposure || camera.manualFocus || camera.manualWhiteBalance || camera.bias != 0
+    private func shoot() {
+        if countdown != nil {
+            countdownTask?.cancel()
+            withAnimation { countdown = nil }
+            return
+        }
+        guard settings.timer > 0 else {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            camera.capture()
+            return
+        }
+        let seconds = settings.timer
+        countdownTask = Task { @MainActor in
+            for n in stride(from: seconds, to: 0, by: -1) {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { countdown = n }
+                UISelectionFeedbackGenerator().selectionChanged()
+                try? await Task.sleep(for: .seconds(1))
+                if Task.isCancelled { return }
+            }
+            withAnimation { countdown = nil }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            camera.capture()
+        }
     }
 }
 
+// MARK: Top bar pieces
+
+struct RoundIcon: View {
+    var symbol: String
+    var active: Bool
+    var badge: String? = nil
+    var label: String
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: symbol)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(active ? Theme.accent : .white)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 38, height: 38)
+                    .glassCircle()
+                if let badge {
+                    Text(badge)
+                        .font(.system(size: 9, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.black)
+                        .frame(minWidth: 15, minHeight: 15)
+                        .background(Circle().fill(Theme.accent))
+                        .offset(x: 3, y: -3)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
+struct FormatChip: View {
+    var title: String
+    var detail: String
+    var symbol: String?
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if let symbol { Image(systemName: symbol).font(.system(size: 11, weight: .bold)) }
+            Text(title).font(Theme.caps(12)).tracking(0.6)
+            Text(detail).font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.6))
+        }
+        .lineLimit(1)
+        .foregroundStyle(.white)
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .glassCapsule()
+    }
+}
+
+struct PhotoFormatMenu: View {
+    @ObservedObject var camera: CameraController
+
+    private var formats: [PhotoFormat] {
+        PhotoFormat.allCases.filter { f in
+            guard camera.isAvailable else { return true }
+            switch f {
+            case .proRAW: return camera.hasProRAW
+            case .bayerRAW: return camera.hasBayerRAW
+            default: return true
+            }
+        }
+    }
+
+    private var megapixelText: String {
+        let mp = camera.settings.megapixels
+        if mp > 0 { return "\(mp)MP" }
+        return camera.megapixelOptions.last.map { "\($0)MP" } ?? "MAX"
+    }
+
+    var body: some View {
+        Menu {
+            Picker("Format", selection: $camera.settings.format) {
+                ForEach(formats) { f in
+                    Text(f.title).tag(f)
+                }
+            }
+            if camera.settings.format == .crispy {
+                Picker("Look", selection: $camera.look) {
+                    ForEach(Look.allCases) { look in Label(look.title, systemImage: look.symbol).tag(look) }
+                }
+                .pickerStyle(.menu)
+                Toggle("Keep a RAW copy", isOn: $camera.settings.keepRAW)
+            }
+            if camera.settings.format != .bayerRAW {
+                Picker("Resolution", selection: $camera.settings.megapixels) {
+                    Text("Max\(camera.megapixelOptions.last.map { " (\($0) MP)" } ?? "")").tag(0)
+                    ForEach(camera.megapixelOptions.reversed(), id: \.self) { mp in Text("\(mp) MP").tag(mp) }
+                }
+                .pickerStyle(.menu)
+            }
+        } label: {
+            FormatChip(title: camera.settings.format.short,
+                       detail: camera.settings.format == .bayerRAW ? "12MP" : megapixelText,
+                       symbol: camera.settings.format == .crispy ? camera.look.symbol : nil)
+        }
+        .accessibilityIdentifier("formatMenu")
+    }
+}
+
+struct VideoFormatMenu: View {
+    @ObservedObject var camera: CameraController
+
+    var body: some View {
+        let s = camera.settings
+        Menu {
+            Picker("Resolution", selection: $camera.settings.videoResolution) {
+                ForEach(VideoResolution.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.menu)
+            Picker("Frame rate", selection: $camera.settings.frameRate) {
+                ForEach(camera.isAvailable ? camera.frameRateOptions : CameraSettings.frameRates, id: \.self) { Text("\($0) fps").tag($0) }
+            }
+            .pickerStyle(.menu)
+            Picker("Color", selection: $camera.settings.videoColor) {
+                ForEach(VideoColor.allCases.filter { c in
+                    !camera.isAvailable || c == .sdr || (c == .hdr && camera.supportsHDRVideo) || (c == .log && camera.supportsLog)
+                }) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.menu)
+            Picker("Codec", selection: $camera.settings.codec) {
+                ForEach(VideoCodec.allCases.filter { !camera.isAvailable || $0 != .proRes || camera.supportsProRes }) {
+                    Text($0.title).tag($0)
+                }
+            }
+            .pickerStyle(.menu)
+            Picker("Stabilization", selection: $camera.settings.stabilization) {
+                ForEach(Stabilization.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.menu)
+        } label: {
+            if !camera.activeVideoLabel.isEmpty {
+                FormatChip(title: camera.activeVideoLabel, detail: "", symbol: nil)
+            } else {
+                FormatChip(title: s.videoResolution.title, detail: "\(s.frameRate) · \(s.videoColor.title)", symbol: nil)
+            }
+        }
+        .accessibilityIdentifier("videoMenu")
+    }
+}
+
+struct RecordingClock: View {
+    let start: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: start, by: 0.5)) { context in
+            HStack(spacing: 8) {
+                Circle().fill(.red).frame(width: 9, height: 9)
+                    .opacity(Int(context.date.timeIntervalSince(start) * 2) % 2 == 0 ? 1 : 0.35)
+                Text(DurationFormat.clock(context.date.timeIntervalSince(start)))
+                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 34)
+            .background(Capsule().fill(Color.red.opacity(0.25)))
+        }
+        .accessibilityIdentifier("recordingClock")
+    }
+}
+
+// MARK: Shutter buttons
+
 struct ShutterButton: View {
     var isBusy: Bool
+    var isCounting = false
     var action: () -> Void
     @State private var pressed = false
 
@@ -247,7 +595,10 @@ struct ShutterButton: View {
         Button(action: action) {
             ZStack {
                 Circle().stroke(.white, lineWidth: 4).frame(width: 80, height: 80)
-                Circle().fill(.white).frame(width: 66, height: 66).scaleEffect(pressed ? 0.88 : 1)
+                Circle().fill(isCounting ? Theme.accent : .white).frame(width: 66, height: 66).scaleEffect(pressed ? 0.86 : 1)
+                if isCounting {
+                    Image(systemName: "xmark").font(.system(size: 22, weight: .heavy)).foregroundStyle(.black)
+                }
                 if isBusy {
                     Circle()
                         .trim(from: 0, to: 0.28)
@@ -258,56 +609,99 @@ struct ShutterButton: View {
             }
         }
         .buttonStyle(PressStyle(pressed: $pressed))
-        .accessibilityLabel("Take photo")
+        .accessibilityLabel(isCounting ? "Cancel timer" : "Take photo")
     }
+}
 
-    private struct Spin: ViewModifier {
-        @State private var angle = 0.0
-        func body(content: Content) -> some View {
-            content.rotationEffect(.degrees(angle)).onAppear {
-                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { angle = 360 }
+struct RecordButton: View {
+    var isRecording: Bool
+    var action: () -> Void
+    @State private var pressed = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Circle().stroke(.white, lineWidth: 4).frame(width: 80, height: 80)
+                RoundedRectangle(cornerRadius: isRecording ? 8 : 33, style: .continuous)
+                    .fill(Color.red)
+                    .frame(width: isRecording ? 32 : 66, height: isRecording ? 32 : 66)
+                    .scaleEffect(pressed ? 0.88 : 1)
             }
+            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isRecording)
+        }
+        .buttonStyle(PressStyle(pressed: $pressed))
+        .accessibilityLabel(isRecording ? "Stop recording" : "Record video")
+    }
+}
+
+private struct Spin: ViewModifier {
+    @State private var angle = 0.0
+    func body(content: Content) -> some View {
+        content.rotationEffect(.degrees(angle)).onAppear {
+            withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { angle = 360 }
         }
     }
+}
 
-    private struct PressStyle: ButtonStyle {
-        @Binding var pressed: Bool
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label
-                .onChange(of: configuration.isPressed) { _, value in
-                    withAnimation(.spring(response: 0.2, dampingFraction: 0.6)) { pressed = value }
-                }
+private struct PressStyle: ButtonStyle {
+    @Binding var pressed: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .onChange(of: configuration.isPressed) { _, value in
+                withAnimation(.spring(response: 0.2, dampingFraction: 0.6)) { pressed = value }
+            }
+    }
+}
+
+// MARK: Mode switch
+
+enum ModeTab: String, CaseIterable {
+    case photo, video, scan
+    var title: String {
+        switch self {
+        case .photo: "Photo"
+        case .video: "Video"
+        case .scan: "3D Scan"
+        }
+    }
+    var cameraMode: CameraMode? {
+        switch self {
+        case .photo: .photo
+        case .video: .video
+        case .scan: nil
         }
     }
 }
 
 struct ModeSwitch: View {
-    var isScan: Bool
-    var onPhoto: () -> Void
-    var onScan: () -> Void
+    var selected: ModeTab
+    var onSelect: (ModeTab) -> Void
 
     var body: some View {
-        HStack(spacing: 22) {
-            item("Photo", selected: !isScan, id: "modePhoto", action: onPhoto)
-            item("3D Scan", selected: isScan, id: "modeScan", action: onScan)
+        HStack(spacing: 18) {
+            ForEach(ModeTab.allCases, id: \.self) { tab in
+                Button {
+                    guard tab != selected else { return }
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    onSelect(tab)
+                } label: {
+                    Text(tab.title.uppercased())
+                        .font(Theme.caps(13))
+                        .tracking(1.4)
+                        .foregroundStyle(tab == selected ? Theme.accent : .white.opacity(0.65))
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 8)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("mode\(tab.rawValue.capitalized)")
+            }
         }
         .padding(.vertical, 2)
     }
-
-    private func item(_ title: String, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title.uppercased())
-                .font(Theme.caps(13))
-                .tracking(1.4)
-                .foregroundStyle(selected ? Theme.accent : .white.opacity(0.65))
-                .padding(.vertical, 6)
-                .padding(.horizontal, 8)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(id)
-    }
 }
+
+// MARK: Viewfinder pieces
 
 struct CameraPlaceholder: View {
     let authorization: AVAuthorizationStatus
@@ -367,16 +761,61 @@ struct LevelLine: View {
     }
 }
 
-struct FocusSquare: View {
+/// The focus square, with a sun beside it that rides up and down with exposure.
+struct FocusReticle: View {
+    var bias: Float
+    var range: ClosedRange<Float>
+    var locked: Bool
+    var showSun: Bool
     @State private var settled = false
 
+    private let size: CGFloat = 76
+    private let track: CGFloat = 120
+
     var body: some View {
-        RoundedRectangle(cornerRadius: 4)
-            .stroke(Theme.accent, lineWidth: 1.5)
-            .frame(width: 74, height: 74)
-            .scaleEffect(settled ? 1 : 1.35)
-            .opacity(settled ? 1 : 0.4)
-            .onAppear { withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { settled = true } }
+        let span = max(range.upperBound - range.lowerBound, 0.01)
+        let t = CGFloat((bias - range.lowerBound) / span)
+        let sunY = track / 2 - t * track
+        ZStack {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(Theme.accent, lineWidth: locked ? 2.2 : 1.5)
+                .frame(width: size, height: size)
+                .overlay {
+                    // Tick marks on each side, like a lens reticle.
+                    ForEach(0..<4) { i in
+                        Rectangle().fill(Theme.accent).frame(width: 1.5, height: 7)
+                            .offset(y: -size / 2 + 3.5)
+                            .rotationEffect(.degrees(Double(i) * 90))
+                    }
+                }
+                .scaleEffect(settled ? 1 : 1.4)
+                .opacity(settled ? 1 : 0.3)
+            if showSun {
+                ZStack {
+                    Capsule().fill(Theme.accent.opacity(0.55)).frame(width: 1.5, height: track)
+                    Image(systemName: "sun.max.fill")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(Theme.accent)
+                        .shadow(color: .black.opacity(0.4), radius: 3)
+                        .background(Circle().fill(Color.black.opacity(0.001)).frame(width: 26, height: 26))
+                        .offset(y: sunY)
+                    if abs(bias) >= 0.05 {
+                        Text(ExposureFormat.bias(bias))
+                            .font(.system(size: 11, weight: .heavy, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.accent)
+                            .fixedSize()
+                            .offset(x: 26, y: sunY)
+                    }
+                }
+                .offset(x: size / 2 + 18)
+                .transition(.opacity)
+            }
+        }
+        .frame(width: size + 120, height: track + 30)
+        .onAppear { withAnimation(.spring(response: 0.3, dampingFraction: 0.62)) { settled = true } }
+        .animation(.interactiveSpring(response: 0.18, dampingFraction: 0.86), value: bias)
+        .animation(.easeOut(duration: 0.2), value: showSun)
     }
 }
 

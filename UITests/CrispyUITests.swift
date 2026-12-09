@@ -15,17 +15,54 @@ final class CrispyUITests: XCTestCase {
     func testCameraScreenAndProControls() {
         let app = launch()
         XCTAssertTrue(app.buttons["shutter"].waitForExistence(timeout: 15))
-        XCTAssertTrue(app.buttons["lookMenu"].exists)
+        XCTAssertTrue(app.buttons["formatMenu"].exists)
+        XCTAssertTrue(app.buttons["flip"].exists)
         let pro = app.buttons["proToggle"]
         if !app.buttons["pro.iso"].exists { pro.tap() }
         XCTAssertTrue(app.buttons["pro.iso"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["pro.tint"].exists)
         app.buttons["pro.shutter"].tap()
         XCTAssertTrue(app.otherElements["ruler"].waitForExistence(timeout: 5) || app.descendants(matching: .any)["ruler"].exists)
+
+        // Timer cycles 3 s, 10 s, off.
+        let timer = app.buttons["timer"]
+        XCTAssertTrue(timer.exists)
+        timer.tap(); timer.tap(); timer.tap()
+
         app.buttons["cameraSettings"].tap()
         XCTAssertTrue(app.switches["Keep a RAW copy"].waitForExistence(timeout: 5))
+        let restore = app.buttons["restoreBest"]
+        var swipes = 0
+        while !(restore.exists && restore.isHittable) && swipes < 8 {
+            app.swipeUp()
+            swipes += 1
+        }
+        XCTAssertTrue(restore.exists, "restore button reachable")
+        restore.tap()
         app.buttons["Done"].tap()
+
+        app.buttons["formatMenu"].tap()
+        XCTAssertTrue(app.buttons["ProRAW"].waitForExistence(timeout: 5))
+        app.buttons["ProRAW"].tap()
+        app.buttons["formatMenu"].tap()
+        XCTAssertTrue(app.buttons["Crispy RAW"].waitForExistence(timeout: 5))
+        app.buttons["Crispy RAW"].tap()
+
         pro.tap()
         XCTAssertTrue(app.buttons["pro.iso"].waitForNonExistence(timeout: 5))
+    }
+
+    func testVideoMode() {
+        let app = launch()
+        XCTAssertTrue(app.buttons["modeVideo"].waitForExistence(timeout: 15))
+        app.buttons["modeVideo"].tap()
+        XCTAssertTrue(app.buttons["record"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["videoMenu"].exists)
+        app.buttons["videoMenu"].tap()
+        XCTAssertTrue(app.buttons["Frame rate"].waitForExistence(timeout: 5) || app.buttons["Resolution"].exists)
+        app.tap()
+        app.buttons["modePhoto"].tap()
+        XCTAssertTrue(app.buttons["shutter"].waitForExistence(timeout: 5))
     }
 
     func testModeSwitch() {
