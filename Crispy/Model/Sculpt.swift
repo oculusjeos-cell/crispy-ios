@@ -153,6 +153,39 @@ final class SculptEngine {
 
     func endGrab() { grabSets = [] }
 
+    private var transformSet: [Int32] = []
+    private var transformOrigins: [SIMD3<Float>] = []
+
+    /// Starts moving the vertices of some triangles together. Returns their center.
+    @discardableResult
+    func beginTransform(triangles: Set<Int>) -> SIMD3<Float> {
+        var seen = Set<Int32>()
+        for t in triangles where t < mesh.triangles.count {
+            let tri = mesh.triangles[t]
+            seen.insert(tri.x); seen.insert(tri.y); seen.insert(tri.z)
+        }
+        transformSet = Array(seen)
+        transformOrigins = transformSet.map { mesh.positions[Int($0)] }
+        guard !transformOrigins.isEmpty else { return .zero }
+        var b = Bounds.empty
+        for p in transformOrigins { b.include(p) }
+        return b.center
+    }
+
+    /// Places every moving vertex at `place(origin)`.
+    func applyTransform(_ place: (SIMD3<Float>) -> SIMD3<Float>) {
+        for (v, origin) in zip(transformSet, transformOrigins) {
+            mesh.positions[Int(v)] = place(origin)
+            touched.insert(v)
+        }
+        triangleCentroidsDirty = true
+    }
+
+    func endTransform() {
+        transformSet = []
+        transformOrigins = []
+    }
+
     /// Global triangle numbers whose center lies within `radius` of `center`.
     func triangles(near center: SIMD3<Float>, radius: Float) -> [Int] {
         if triangleCentroidsDirty {

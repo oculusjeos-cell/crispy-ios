@@ -61,6 +61,48 @@ enum MeshTools {
         return out
     }
 
+    // MARK: Duplicate
+
+    /// Copies the given triangles inside their own parts, placing each copied vertex at `place(position)`.
+    /// Returns the new model and the copy's triangle numbers.
+    static func duplicate(_ model: CrispyModel, _ selection: Set<Int>,
+                          place: (SIMD3<Float>) -> SIMD3<Float>) -> (model: CrispyModel, copy: Set<Int>) {
+        var out = model
+        var copyLocal: [[Int]] = Array(repeating: [], count: model.parts.count)
+        var global = 0
+        for pi in model.parts.indices {
+            let src = model.parts[pi]
+            var picked: [UInt32] = []
+            var i = 0
+            while i + 2 < src.indices.count {
+                if selection.contains(global) { picked += [src.indices[i], src.indices[i + 1], src.indices[i + 2]] }
+                global += 1
+                i += 3
+            }
+            guard !picked.isEmpty else { continue }
+            var copy = MeshOps.compacted(src, indices: picked)
+            copy.positions = copy.positions.map(place)
+            var part = src
+            let base = UInt32(part.positions.count)
+            let firstTriangle = part.triangleCount
+            part.positions += copy.positions
+            if src.hasNormals { part.normals += copy.normals }
+            if src.hasUVs { part.uvs += copy.uvs }
+            if src.hasColors { part.colors += copy.colors }
+            part.indices += copy.indices.map { $0 + base }
+            copyLocal[pi] = Array(firstTriangle..<part.triangleCount)
+            out.parts[pi] = part
+        }
+        var result = Set<Int>()
+        var offset = 0
+        for pi in out.parts.indices {
+            for t in copyLocal[pi] { result.insert(offset + t) }
+            offset += out.parts[pi].triangleCount
+        }
+        refreshNormals(&out)
+        return (out, result)
+    }
+
     // MARK: Smooth
 
     /// Taubin smoothing: rounds off scan noise without shrinking the model.

@@ -33,8 +33,10 @@ struct EditorView: View {
             if let display = model.display {
                 ModelViewport(model: display, revision: model.displayRevision, showNose: tool == .transform,
                               mode: viewportMode,
-                              overlay: tool == .select || tool == .clean ? model.selectionOverlay : nil,
-                              overlayRevision: model.selectionRevision, actions: viewportActions)
+                              overlay: tool == .select || tool == .clean || tool == .add ? model.selectionOverlay : nil,
+                              overlayRevision: model.selectionRevision,
+                              gizmoCenter: selectionHandles ? model.selectionCenter : nil,
+                              gizmoMoves: selectionHandles, actions: viewportActions)
                     .ignoresSafeArea()
             } else if let error = model.loadError {
                 VStack(spacing: 10) {
@@ -80,7 +82,7 @@ struct EditorView: View {
         .animation(.spring(response: 0.36, dampingFraction: 0.86), value: tool)
         .onAppear { model.load() }
         .onChange(of: tool) { _, new in
-            if new == .sculpt || new == .select { model.prepareEngine() }
+            if new == .sculpt || new == .select || new == .add { model.prepareEngine() }
         }
         .onChange(of: model.notice) { _, new in
             guard let new else { return }
@@ -122,13 +124,19 @@ struct EditorView: View {
         switch tool {
         case .text: "Tap the model to place your text"
         case .sticker: "Tap the model to stick it on"
-        case .select: model.selection.isEmpty ? "Paint over the parts you want" : nil
+        case .select: model.selection.isEmpty ? "Paint over the parts you want" : (selectionHandles ? "Drag arrows to move, rings to turn, cubes to size" : nil)
         default: nil
         }
     }
 
+    /// The selection shows move handles instead of the selection brush.
+    private var selectionHandles: Bool {
+        (tool == .select || tool == .add) && model.moveSelection && !model.selection.isEmpty
+    }
+
     private var viewportMode: ViewportMode {
-        switch tool {
+        if selectionHandles { return .gizmo }
+        return switch tool {
         case .sculpt: .brush(radius: CGFloat(model.brushSize))
         case .select: .brush(radius: CGFloat(model.selectSize))
         case .transform: .gizmo
@@ -140,6 +148,14 @@ struct EditorView: View {
         var actions = ViewportActions()
         actions.onTap = placementHandler
         let model = self.model
+        if selectionHandles {
+            actions.onGizmoBegin = { model.beginSelectionTransform() }
+            actions.onTranslate = { axis, distance in model.translateSelection(axis: axis, by: distance) }
+            actions.onRotate = { axis, radians in model.rotateSelection(axis: axis, radians: radians) }
+            actions.onStretch = { axis, factor in model.scaleSelection(axis: axis, by: factor) }
+            actions.onGizmoEnd = { model.endSelectionTransform() }
+            return actions
+        }
         switch tool {
         case .sculpt:
             actions.onBrush = { point, radius, began in

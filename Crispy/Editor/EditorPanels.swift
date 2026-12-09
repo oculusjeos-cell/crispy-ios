@@ -29,6 +29,7 @@ struct EditorPanel: View {
             case .sculpt: sculpt
             case .select: select
             case .clean: clean
+            case .add: addPanel
             case .transform: transform
             }
         }
@@ -168,6 +169,14 @@ struct EditorPanel: View {
             axisRange("Height", axis: 1)
             axisRange("Width", axis: 0)
             axisRange("Length", axis: 2)
+            HStack(spacing: 8) {
+                actionChip("Make it real", symbol: "scissors", id: "cut.apply") { model.applyCut() }
+                    .disabled(model.edits.crop.isFull)
+                    .opacity(model.edits.crop.isFull ? 0.45 : 1)
+                actionChip("Flat bottom", symbol: "rectangle.bottomhalf.filled", id: "cut.flat") { model.flatBottom() }
+                Spacer(minLength: 0)
+            }
+            hint("Make it real cuts for good and closes the cut with a flat face, ready to print.")
         }
     }
 
@@ -326,6 +335,14 @@ struct EditorPanel: View {
                 Slider(value: $model.selectSize, in: 8...160).tint(Theme.accent)
             }
             HStack(spacing: 8) {
+                toggleChip("Move", symbol: "move.3d", isOn: $model.moveSelection)
+                    .accessibilityIdentifier("select.move")
+                actionChip("Copy", symbol: "plus.square.on.square", id: "select.copy") { model.duplicateSelection() }
+                Spacer(minLength: 0)
+            }
+            .disabled(model.selection.isEmpty)
+            .opacity(model.selection.isEmpty ? 0.45 : 1)
+            HStack(spacing: 8) {
                 smallButton("All", id: "select.all") { model.selectAll() }
                 smallButton("None", id: "select.none") { model.clearSelection() }
                 smallButton("Invert", id: "select.invert") { model.invertSelection() }
@@ -339,6 +356,28 @@ struct EditorPanel: View {
             }
             .disabled(model.selection.isEmpty)
             .opacity(model.selection.isEmpty ? 0.45 : 1)
+        }
+    }
+
+    // MARK: Add
+
+    private var addPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            CapsLabel("Add a shape")
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                ForEach(Primitive.allCases) { item in
+                    actionButton(item.title, symbol: item.symbol, id: "add.\(item.rawValue)") { model.addPrimitive(item) }
+                }
+            }
+            if !model.selection.isEmpty {
+                HStack(spacing: 8) {
+                    toggleChip("Move", symbol: "move.3d", isOn: $model.moveSelection)
+                    actionChip("Copy", symbol: "plus.square.on.square", id: "add.copy") { model.duplicateSelection() }
+                    actionChip("Delete", symbol: "trash", id: "add.delete") { model.deleteSelection() }
+                    Spacer(minLength: 0)
+                }
+            }
+            hint("New shapes land next to the model, selected. Sculpt, paint and export them with it.")
         }
     }
 
@@ -443,6 +482,18 @@ struct EditorPanel: View {
                 .background(Capsule().fill(isOn.wrappedValue ? Theme.accent : Color.white.opacity(0.08)))
         }
         .buttonStyle(.plain)
+    }
+
+    private func actionChip(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12).frame(height: 34)
+                .background(Capsule().fill(Color.white.opacity(0.08)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
     }
 
     private func smallButton(_ title: String, id: String, action: @escaping () -> Void) -> some View {

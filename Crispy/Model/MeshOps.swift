@@ -92,8 +92,8 @@ enum MeshOps {
         frame(for: base, rotation: rotationY(degrees: yawDegrees), stretch: SIMD3(1, 1, 1), crop: crop, scale: scale)
     }
 
-    static func frame(for base: CrispyModel, rotation: simd_quatf, stretch: SIMD3<Float>, crop: CropBox, scale: Float)
-        -> (frame: EditFrame, parts: [MeshPart]) {
+    static func frame(for base: CrispyModel, rotation: simd_quatf, stretch: SIMD3<Float>, crop: CropBox, scale: Float,
+                      fixedOffset: SIMD3<Float>? = nil) -> (frame: EditFrame, parts: [MeshPart]) {
         let rotatedFrame = EditFrame(rotation: rotation, offset: .zero, scale: 1)
         var rotatedParts = base.parts.map { transformed($0, by: rotatedFrame) }
         let rb = CrispyModel(parts: rotatedParts).bounds
@@ -102,7 +102,7 @@ enum MeshOps {
             rotatedParts = rotatedParts.map { cropped($0, to: box) }
         }
         let cb = CrispyModel(parts: rotatedParts).bounds
-        let offset = SIMD3<Float>(-cb.center.x, -cb.min.y, -cb.center.z)
+        let offset = fixedOffset ?? SIMD3<Float>(-cb.center.x, -cb.min.y, -cb.center.z)
         let frame = EditFrame(rotation: rotation, offset: offset, scale: scale, stretch: stretch)
         let axisScale = scale * stretch
         let stretched = stretch != SIMD3(1, 1, 1)

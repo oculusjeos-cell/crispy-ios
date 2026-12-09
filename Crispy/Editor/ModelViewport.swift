@@ -186,6 +186,8 @@ struct ViewportActions {
     /// Total movement of the finger since the brush began, in model units at the touched depth.
     var onBrushDrag: ((SIMD3<Float>) -> Void)?
     var onBrushEnd: (() -> Void)?
+    var onGizmoBegin: (() -> Void)?
+    var onTranslate: ((Int, Float) -> Void)?
     var onRotate: ((Int, Float) -> Void)?
     var onStretch: ((Int, Float) -> Void)?
     var onGizmoEnd: (() -> Void)?
@@ -198,6 +200,9 @@ struct ModelViewport: UIViewRepresentable {
     var mode: ViewportMode = .orbit
     var overlay: MeshPart?
     var overlayRevision = 0
+    /// Where the move handles sit (the model's center when nil) and whether they have move arrows.
+    var gizmoCenter: SIMD3<Float>?
+    var gizmoMoves = false
     var actions = ViewportActions()
 
     func makeUIView(context: Context) -> SCNView {
@@ -264,7 +269,7 @@ struct ModelViewport: UIViewRepresentable {
         } else if !showNose {
             nose?.removeFromParentNode()
         }
-        coordinator.updateGizmo(show: mode == .gizmo)
+        coordinator.updateGizmo(show: mode == .gizmo, center: gizmoCenter, moves: gizmoMoves)
         if case .brush = mode {} else { coordinator.hideCursor() }
     }
 
@@ -284,12 +289,14 @@ struct ModelViewport: UIViewRepresentable {
         private var cursor: SCNNode?
         private var gizmo: SCNNode?
         private var gizmoSize: Float = 0
+        private var gizmoHasArrows = false
 
         // Drag state.
         private enum Drag {
             case brush(startDepth: Float, startPoint: SIMD3<Float>, startScreen: CGPoint)
             case rotate(axis: Int, lastAngle: Float)
             case stretch(axis: Int, last: CGPoint)
+            case move(axis: Int, last: CGPoint)
         }
         private var drag: Drag?
 
@@ -383,10 +390,14 @@ struct ModelViewport: UIViewRepresentable {
                 guard let name = gizmoHit(at: start), let axis = Int(String(name.last ?? "x")) else { drag = nil; return }
                 if name.hasPrefix("gizmo.rot") {
                     drag = .rotate(axis: axis, lastAngle: screenAngle(of: start))
+                } else if name.hasPrefix("gizmo.mov") {
+                    drag = .move(axis: axis, last: start)
                 } else {
                     drag = .stretch(axis: axis, last: start)
                 }
+                actions.onGizmoBegin?()
                 UISelectionFeedbackGenerator().selectionChanged()
+                moveDrag(to: current)
             }
         }
 
@@ -420,6 +431,17 @@ struct ModelViewport: UIViewRepresentable {
                 let moved = ((point.x - last.x) * dir.x + (point.y - last.y) * dir.y) / length
                 self.drag = .stretch(axis: axis, last: point)
                 actions.onStretch?(axis, Float(max(0.5, 1 + moved / length)))
+            case let .move(axis, last):
+                guard let ends = projectedAxis(axis) else { return }
+                let dir = CGPoint(x: ends.1.x - ends.0.x, y: ends.1.y - ends.0.y)
+                let length = max(hypot(dir.x, dir.y), 1)
+                let moved = ((point.x - last.x) * dir.x + (point.y - last.y) * dir.y) / length
+                self.drag = .move(axis: axis, last: point)
+                actions.onTranslate?(axis, Float(moved / length) * gizmoSize)
+                if var position = gizmo?.simdPosition {
+                    position[axis] += Float(moved / length) * gizmoSize
+                    gizmo?.simdPosition = position
+                }
             }
         }
 
@@ -427,7 +449,7 @@ struct ModelViewport: UIViewRepresentable {
             guard let drag else { return }
             switch drag {
             case .brush: actions.onBrushEnd?()
-            case .rotate, .stretch: actions.onGizmoEnd?()
+            case .rotate, .stretch, .move: actions.onGizmoEnd?()
             }
             self.drag = nil
             hideCursor()
@@ -462,22 +484,23 @@ struct ModelViewport: UIViewRepresentable {
 
         // MARK: Gizmo
 
-        func updateGizmo(show: Bool) {
+        func updateGizmo(show: Bool, center: SIMD3<Float>?, moves: Bool) {
             guard let scene = view?.scene else { return }
             if !show {
                 gizmo?.removeFromParentNode()
                 gizmo = nil
                 return
             }
-            let size = max(simd_reduce_max(bounds.size) * 0.55, 0.02)
-            if gizmo == nil || abs(size - gizmoSize) > gizmoSize * 0.25 {
+            let size = max(simd_reduce_max(bounds.size) * (moves ? 0.3 : 0.55), 0.02)
+            if gizmo == nil || moves != gizmoHasArrows || (drag == nil && abs(size - gizmoSize) > gizmoSize * 0.25) {
                 gizmo?.removeFromParentNode()
-                let node = SceneBuilder.gizmo(size: size)
+                let node = SceneBuilder.gizmo(size: size, arrows: moves)
                 scene.rootNode.addChildNode(node)
                 gizmo = node
                 gizmoSize = size
+                gizmoHasArrows = moves
             }
-            if drag == nil { gizmo?.simdPosition = bounds.center }
+            if drag == nil { gizmo?.simdPosition = center ?? bounds.center }
         }
 
         private func screenAngle(of point: CGPoint) -> Float {
@@ -548,7 +571,7 @@ extension SceneBuilder {
     }
 
     /// Move handles: a ring per axis to turn and a stick with a cube per axis to stretch. Drawn on top of the model.
-    static func gizmo(size: Float) -> SCNNode {
+    static func gizmo(size: Float, arrows: Bool = false) -> SCNNode {
         let root = SCNNode()
         root.name = "gizmoRoot"
         let colors = [UIColor(red: 1, green: 0.27, blue: 0.3, alpha: 1), UIColor(red: 0.45, green: 0.9, blue: 0.3, alpha: 1),
@@ -583,10 +606,11 @@ extension SceneBuilder {
 
             var dir = SIMD3<Float>(0, 0, 0)
             dir[axis] = 1
-            let stick = SCNCylinder(radius: s * 0.012, height: s * 1.15)
+            let reach: Float = arrows ? 1.45 : 1.15
+            let stick = SCNCylinder(radius: s * 0.012, height: CGFloat(reach) * s)
             stick.materials = [material(colors[axis])]
             let stickNode = SCNNode(geometry: stick)
-            stickNode.simdPosition = dir * (size * 0.575)
+            stickNode.simdPosition = dir * (size * reach / 2)
             stickNode.simdOrientation = simd_quatf(from: SIMD3(0, 1, 0), to: dir)
             stickNode.renderingOrder = 101
             root.addChildNode(stickNode)
@@ -602,6 +626,21 @@ extension SceneBuilder {
             cubeHitNode.simdPosition = dir * (size * 1.18)
             cubeHitNode.name = "gizmo.str.\(axis)"
             root.addChildNode(cubeHitNode)
+            if arrows {
+                let cone = SCNCone(topRadius: 0, bottomRadius: s * 0.08, height: s * 0.24)
+                cone.materials = [material(colors[axis])]
+                let coneNode = SCNNode(geometry: cone)
+                coneNode.simdPosition = dir * (size * 1.55)
+                coneNode.simdOrientation = simd_quatf(from: SIMD3(0, 1, 0), to: dir)
+                coneNode.renderingOrder = 103
+                root.addChildNode(coneNode)
+                let coneHit = SCNBox(width: s * 0.36, height: s * 0.36, length: s * 0.36, chamferRadius: 0)
+                coneHit.materials = [material(.clear, hidden: true)]
+                let coneHitNode = SCNNode(geometry: coneHit)
+                coneHitNode.simdPosition = dir * (size * 1.55)
+                coneHitNode.name = "gizmo.mov.\(axis)"
+                root.addChildNode(coneHitNode)
+            }
         }
         return root
     }

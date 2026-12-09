@@ -167,6 +167,16 @@ final class CrispyUITests: XCTestCase {
         expectation(for: back, evaluatedWith: nil)
         waitForExpectations(timeout: 20)
 
+        // Add a shape, then move it with the handles and copy it.
+        app.buttons["tool.add"].tap()
+        XCTAssertTrue(app.buttons["add.cube"].waitForExistence(timeout: 5))
+        app.buttons["add.cube"].tap()
+        XCTAssertTrue(app.buttons["add.copy"].waitForExistence(timeout: 20))
+        app.buttons["add.copy"].tap()
+        app.buttons["tool.cut"].tap()
+        XCTAssertTrue(app.buttons["cut.flat"].waitForExistence(timeout: 5))
+        app.buttons["cut.flat"].tap()
+
         // Move handles show with the turn controls.
         app.buttons["tool.transform"].tap()
         XCTAssertTrue(app.buttons["turn.pitch"].waitForExistence(timeout: 5))

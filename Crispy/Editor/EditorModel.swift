@@ -5,7 +5,7 @@ import SwiftUI
 import UIKit
 
 enum EditorTool: String, CaseIterable, Identifiable {
-    case sculpt, select, clean, transform, cut, size, paint, finish, text, sticker
+    case sculpt, select, add, clean, transform, cut, size, paint, finish, text, sticker
 
     enum Group: String, CaseIterable, Identifiable {
         case shape, style
@@ -16,7 +16,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var group: Group {
         switch self {
-        case .sculpt, .select, .clean, .transform, .cut, .size: .shape
+        case .sculpt, .select, .add, .clean, .transform, .cut, .size: .shape
         case .paint, .finish, .text, .sticker: .style
         }
     }
@@ -27,6 +27,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         switch self {
         case .sculpt: "Sculpt"
         case .select: "Select"
+        case .add: "Add"
         case .clean: "Clean"
         case .transform: "Move"
         case .cut: "Cut"
@@ -42,6 +43,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         switch self {
         case .sculpt: "hand.point.up.braille"
         case .select: "lasso"
+        case .add: "plus.square.on.square"
         case .clean: "wand.and.sparkles"
         case .transform: "move.3d"
         case .cut: "scissors"
@@ -95,6 +97,10 @@ final class EditorModel: ObservableObject {
     @Published private(set) var selectionRevision = 0
     @Published var selectMode: SelectMode = .add
     @Published var selectSize: Double = 40
+    /// Shows move handles on the selection.
+    @Published var moveSelection = false
+    /// Center of the selection in the shown frame, for its move handles.
+    @Published private(set) var selectionCenter: SIMD3<Float>?
 
     let store: ScanStore
     private var base: CrispyModel?
@@ -116,6 +122,14 @@ final class EditorModel: ObservableObject {
     private var editGroupTask: Task<Void, Never>?
     private var highestRevision = 0
     private var triangleOffsets: [Int] = []
+    /// Keeps the model from re-centering while a stroke or handle drag is under way.
+    private var frozenOffset: SIMD3<Float>?
+    private var transformActive = false
+    private var transformFrame = EditFrame.identity
+    private var transformPivot = SIMD3<Float>.zero
+    private var transformMove = SIMD3<Float>.zero
+    private var transformTurn = simd_quatf(angle: 0, axis: SIMD3(0, 1, 0))
+    private var transformScale = SIMD3<Float>(1, 1, 1)
 
     private struct HistoryEntry {
         var edits: ScanEdits
@@ -190,11 +204,12 @@ final class EditorModel: ObservableObject {
         let styleKey = "\(edits.paint?.hex ?? "-")|\(edits.paint?.detail ?? 0)|\(edits.finish.rawValue)|\(base.parts.count)"
         let cached = styleCache?.key == styleKey ? styleCache?.parts : nil
         let liveMesh = strokeActive ? engine?.mesh : nil
+        let fixedOffset = frozenOffset
         Task {
             let result = await Task.detached(priority: .userInitiated) { () -> (EditFrame, [MeshPart], [(SurfaceMaterial, CGImage?)]) in
                 var geometry = base
                 if let liveMesh { liveMesh.write(to: &geometry, normals: liveMesh.normals()) }
-                let shaped = EditPipeline.shaped(geometry, edits: edits)
+                let shaped = EditPipeline.shaped(geometry, edits: edits, fixedOffset: fixedOffset)
                 if let cached, cached.count == shaped.parts.count {
                     let parts = zip(shaped.parts, cached).map { pair -> MeshPart in
                         var p = pair.0
@@ -377,6 +392,7 @@ final class EditorModel: ObservableObject {
         closeEditGroup()
         push(currentEntry())
         strokeActive = true
+        frozenOffset = frame.offset
         let baseRadius = radius / max(frame.meanScale, 1e-6)
         if brush == .grab {
             engine.beginGrab(centers: basePoints(for: point), radius: baseRadius)
@@ -405,12 +421,14 @@ final class EditorModel: ObservableObject {
     }
 
     func endStroke() {
+        frozenOffset = nil
         guard strokeActive, let engine, var geometry = base else { strokeActive = false; return }
         engine.endGrab()
         strokeActive = false
         guard engine.hasTouched else {
             // Nothing moved: drop the undo step that the stroke opened.
             if !undoStack.isEmpty { undoStack.removeLast(); canUndo = !undoStack.isEmpty }
+            requestRebuild()
             return
         }
         _ = engine.takeTouched()
@@ -481,10 +499,11 @@ final class EditorModel: ObservableObject {
 
     private func refreshSelectionOverlay() {
         selectionRevision += 1
-        guard let base, !selection.isEmpty else { selectionOverlay = nil; return }
+        guard let base, !selection.isEmpty else { selectionOverlay = nil; selectionCenter = nil; return }
         var overlay = MeshPart(name: "selection", positions: [], indices: [])
         overlay.positions.reserveCapacity(selection.count * 3)
         let lift = 0.002 * max(frame.meanScale, 0.05)
+        let live = strokeActive ? engine?.mesh : nil
         for t in selection {
             var lo = 0, hi = triangleOffsets.count - 1
             while lo < hi {
@@ -496,14 +515,25 @@ final class EditorModel: ObservableObject {
             let part = base.parts[pi]
             let local = t - triangleOffsets[pi]
             guard local >= 0, local * 3 + 2 < part.indices.count else { continue }
-            let a = frame.apply(part.positions[Int(part.indices[local * 3])])
-            let b = frame.apply(part.positions[Int(part.indices[local * 3 + 1])])
-            let c = frame.apply(part.positions[Int(part.indices[local * 3 + 2])])
+            func position(_ index: UInt32) -> SIMD3<Float> {
+                if let live { return live.positions[Int(live.weldOf[live.partOffsets[pi] + Int(index)])] }
+                return part.positions[Int(index)]
+            }
+            let a = frame.apply(position(part.indices[local * 3]))
+            let b = frame.apply(position(part.indices[local * 3 + 1]))
+            let c = frame.apply(position(part.indices[local * 3 + 2]))
             let n = simd_cross(b - a, c - a)
             let offset = simd_length(n) > 1e-12 ? simd_normalize(n) * lift : .zero
             let start = UInt32(overlay.positions.count)
             overlay.positions += [a + offset, b + offset, c + offset]
             overlay.indices += [start, start + 1, start + 2]
+        }
+        if transformActive {
+            selectionCenter = transformPivot + transformMove
+        } else {
+            var b = Bounds.empty
+            for p in overlay.positions { b.include(p) }
+            selectionCenter = b.isEmpty ? nil : b.center
         }
         overlay.material = SurfaceMaterial(baseColor: SIMD4(1, 0.25, 0.02, 0.55), metallic: 0, roughness: 1, doubleSided: true,
                                            usesAlpha: true)
@@ -512,10 +542,23 @@ final class EditorModel: ObservableObject {
 
     // MARK: Geometry operations
 
+    private struct OpResult {
+        var model: CrispyModel?
+        var message: String?
+        var selection: Set<Int>?
+    }
+
     /// Runs a geometry change off the main thread. `work` returns the new geometry, or nil for no change.
     private func runOperation(_ title: String,
                               _ work: @escaping (CrispyModel, EditFrame) -> (CrispyModel?, String?),
                               after: (() -> Void)? = nil) {
+        perform { base, frame in
+            let result = work(base, frame)
+            return OpResult(model: result.0, message: result.1, selection: nil)
+        } after: { after?() }
+    }
+
+    private func perform(_ work: @escaping (CrispyModel, EditFrame) -> OpResult, after: (() -> Void)? = nil) {
         guard !opRunning, !strokeActive, let base else { return }
         opRunning = true
         updateWorking()
@@ -523,11 +566,147 @@ final class EditorModel: ObservableObject {
         Task {
             let result = await Task.detached(priority: .userInitiated) { work(base, frame) }.value
             opRunning = false
-            if let model = result.0 { commitGeometry(model) }
-            if let message = result.1 { notice = message }
-            if result.0 != nil { after?() }
+            if let model = result.model {
+                commitGeometry(model)
+                if let picked = result.selection { setSelection(picked) }
+                after?()
+            }
+            if let message = result.message { notice = message }
             updateWorking()
         }
+    }
+
+    // MARK: Shapes, copies and cuts
+
+    /// Adds a shape beside the model, selected so its handles can move it straight away.
+    func addPrimitive(_ primitive: Primitive) {
+        let size = max(simd_reduce_max(dimensions), 0.05) * 0.35
+        perform { base, frame in
+            let shown = CrispyModel(parts: base.parts.map { MeshOps.transformed($0, by: frame) }).bounds
+            var part = primitive.part()
+            let place = SIMD3<Float>(shown.isEmpty ? 0 : shown.max.x + size * 0.7, max(shown.min.y, 0), shown.isEmpty ? 0 : shown.center.z)
+            part.positions = part.positions.map { frame.invert($0 * size + place) }
+            var model = base
+            let first = model.triangleCount
+            model.parts.append(part)
+            MeshTools.refreshNormals(&model)
+            return OpResult(model: model, message: "\(primitive.title) added. Drag the handles to place it.",
+                            selection: Set(first..<model.triangleCount))
+        }
+        moveSelection = true
+    }
+
+    /// Copies the selection a little to the side and selects the copy.
+    func duplicateSelection() {
+        guard let center = selectionCenter, let overlay = selectionOverlay else { return }
+        let picked = selection
+        var b = Bounds.empty
+        for p in overlay.positions { b.include(p) }
+        let shift = SIMD3<Float>(max(b.size.x * 1.15, 0.02), 0, 0)
+        _ = center
+        perform { base, frame in
+            let result = MeshTools.duplicate(base, picked) { frame.invert(frame.apply($0) + shift) }
+            return OpResult(model: result.model, message: "Copied", selection: result.copy)
+        }
+        moveSelection = true
+    }
+
+    /// Makes the Cut box permanent with clean, closed edges.
+    func applyCut() {
+        let edits = self.edits
+        guard !edits.crop.isFull else { return }
+        perform { base, _ in
+            let rotation = edits.rotation
+            var rb = Bounds.empty
+            for part in base.parts { for p in part.positions { rb.include(rotation.act(p)) } }
+            guard !rb.isEmpty else { return OpResult() }
+            var model = base
+            for axis in 0..<3 {
+                for (fraction, sign) in [(edits.crop.lower[axis], Float(1)), (edits.crop.upper[axis], Float(-1))] {
+                    if sign > 0 && fraction <= 0.0001 { continue }
+                    if sign < 0 && fraction >= 0.9999 { continue }
+                    var q = rb.center
+                    q[axis] = rb.min[axis] + fraction * rb.size[axis]
+                    var n = SIMD3<Float>(0, 0, 0)
+                    n[axis] = sign
+                    model = MeshTools.slice(model, point: rotation.inverse.act(q), normal: rotation.inverse.act(n), cap: true)
+                }
+            }
+            return OpResult(model: model, message: "Cut with closed edges", selection: nil)
+        } after: { [weak self] in
+            guard let self else { return }
+            self.restoring = true
+            self.edits.crop = CropBox()
+            self.restoring = false
+        }
+    }
+
+    /// Slices a thin layer off the bottom so the model stands flat, for printing.
+    func flatBottom() {
+        let rotation = edits.rotation
+        perform { base, _ in
+            var rb = Bounds.empty
+            for part in base.parts { for p in part.positions { rb.include(rotation.act(p)) } }
+            guard !rb.isEmpty else { return OpResult() }
+            var q = rb.center
+            q.y = rb.min.y + rb.size.y * 0.01
+            let model = MeshTools.slice(base, point: rotation.inverse.act(q), normal: rotation.inverse.act(SIMD3(0, 1, 0)), cap: true)
+            return OpResult(model: model, message: "Flat bottom added", selection: nil)
+        }
+    }
+
+    // MARK: Moving the selection
+
+    func beginSelectionTransform() {
+        guard !selection.isEmpty, !opRunning, !strokeActive, let engine = readyEngine() else { return }
+        closeEditGroup()
+        push(currentEntry())
+        let baseCenter = engine.beginTransform(triangles: selection)
+        transformFrame = frame
+        transformPivot = frame.apply(baseCenter)
+        transformMove = .zero
+        transformTurn = simd_quatf(angle: 0, axis: SIMD3(0, 1, 0))
+        transformScale = SIMD3(1, 1, 1)
+        frozenOffset = frame.offset
+        transformActive = true
+        strokeActive = true
+    }
+
+    func translateSelection(axis: Int, by distance: Float) {
+        guard transformActive, distance.isFinite else { return }
+        transformMove[axis] += distance
+        applySelectionTransform()
+    }
+
+    func rotateSelection(axis: Int, radians: Float) {
+        guard transformActive, radians.isFinite else { return }
+        var unit = SIMD3<Float>(0, 0, 0)
+        unit[axis] = 1
+        transformTurn = simd_quatf(angle: radians, axis: unit) * transformTurn
+        applySelectionTransform()
+    }
+
+    func scaleSelection(axis: Int, by factor: Float) {
+        guard transformActive, factor.isFinite, factor > 0 else { return }
+        transformScale[axis] = min(max(transformScale[axis] * factor, 0.02), 50)
+        applySelectionTransform()
+    }
+
+    private func applySelectionTransform() {
+        guard let engine else { return }
+        let frame = transformFrame, pivot = transformPivot, move = transformMove, turn = transformTurn, scale = transformScale
+        engine.applyTransform { p in
+            frame.invert(pivot + move + scale * turn.act(frame.apply(p) - pivot))
+        }
+        selectionCenter = pivot + move
+        requestRebuild()
+    }
+
+    func endSelectionTransform() {
+        guard transformActive else { return }
+        engine?.endTransform()
+        transformActive = false
+        endStroke()
     }
 
     func removeLooseBits() {

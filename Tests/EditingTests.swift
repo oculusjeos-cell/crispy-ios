@@ -175,4 +175,81 @@ final class EditingTests: XCTestCase {
         XCTAssertFalse(hits.isEmpty)
         XCTAssertLessThan(hits.count, model.triangleCount / 4)
     }
+
+    func testPrimitivesAreClosedAndFaceOut() {
+        for primitive in Primitive.allCases {
+            let part = primitive.part()
+            XCTAssertGreaterThan(part.triangleCount, 50, primitive.rawValue)
+            let model = CrispyModel(parts: [part])
+            let b = model.bounds
+            XCTAssertEqual(b.min.y, 0, accuracy: 1e-4, primitive.rawValue)
+            XCTAssertLessThanOrEqual(simd_reduce_max(b.size), 1.0001, primitive.rawValue)
+            if primitive != .plane {
+                XCTAssertEqual(WeldedMesh(model).boundaryLoops().count, 0, "\(primitive.rawValue) is closed")
+                // Outward faces: the signed volume is positive.
+                var volume: Float = 0
+                var i = 0
+                while i + 2 < part.indices.count {
+                    let a = part.positions[Int(part.indices[i])], c1 = part.positions[Int(part.indices[i + 1])]
+                    let c2 = part.positions[Int(part.indices[i + 2])]
+                    volume += simd_dot(a, simd_cross(c1, c2)) / 6
+                    i += 3
+                }
+                XCTAssertGreaterThan(volume, 0, "\(primitive.rawValue) faces outward")
+            }
+        }
+    }
+
+    func testSliceAndCapCloses() {
+        let model = ball()
+        let cut = MeshTools.slice(model, point: SIMD3(0, 0.3, 0), normal: SIMD3(0, 1, 0), cap: true)
+        XCTAssertEqual(cut.bounds.min.y, 0.3, accuracy: 1e-4, "clean edge right on the plane")
+        XCTAssertEqual(WeldedMesh(cut).boundaryLoops().count, 0, "the cut is closed")
+        let open = MeshTools.slice(model, point: SIMD3(0, 0.3, 0), normal: SIMD3(0, 1, 0), cap: false)
+        XCTAssertEqual(WeldedMesh(open).boundaryLoops().count, 1)
+        // A cut through a textured box with seams also closes.
+        let box = MeshTools.slice(body(), point: SIMD3(0, 0.5, 0), normal: SIMD3(0, 1, 0), cap: true)
+        XCTAssertEqual(box.bounds.min.y, 0.5, accuracy: 1e-4)
+        XCTAssertEqual(WeldedMesh(box).boundaryLoops().count, 0)
+    }
+
+    func testEarClipConcave() {
+        // An L shape: six corners, four triangles.
+        let points: [SIMD2<Float>] = [SIMD2(0, 0), SIMD2(2, 0), SIMD2(2, 1), SIMD2(1, 1), SIMD2(1, 2), SIMD2(0, 2)]
+        let tris = MeshTools.earClip(points)
+        XCTAssertEqual(tris.count, 4)
+        var area: Float = 0
+        for t in tris {
+            let a = points[t.0], b = points[t.1], c = points[t.2]
+            let signed = ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2
+            XCTAssertGreaterThan(signed, 0)
+            area += signed
+        }
+        XCTAssertEqual(area, 3, accuracy: 1e-5)
+    }
+
+    func testDuplicateSelectsTheCopy() {
+        let model = SampleModels.coupe()
+        let result = MeshTools.duplicate(model, [0, 1]) { $0 + SIMD3(5, 0, 0) }
+        XCTAssertEqual(result.model.triangleCount, model.triangleCount + 2)
+        XCTAssertEqual(result.copy.count, 2)
+        let part = result.model.parts[0]
+        for t in result.copy {
+            XCTAssertLessThan(t, part.triangleCount)
+            XCTAssertGreaterThan(part.positions[Int(part.indices[t * 3])].x, 3)
+        }
+    }
+
+    func testMoveSelectionVertices() {
+        let model = MeshTools.subdivide(body())
+        let engine = SculptEngine(model: model)
+        let center = engine.beginTransform(triangles: [0, 1, 2, 3])
+        engine.applyTransform { $0 + SIMD3(0, 1, 0) }
+        engine.endTransform()
+        var moved = model
+        engine.mesh.write(to: &moved)
+        XCTAssertGreaterThan(moved.bounds.max.y, model.bounds.max.y + 0.5)
+        XCTAssertNotEqual(center, .zero)
+        XCTAssertEqual(WeldedMesh(moved).count, WeldedMesh(model).count, "seam copies moved together")
+    }
 }
