@@ -230,9 +230,10 @@ struct CameraView: View {
                 .popover(isPresented: $showLookPanel, arrowEdge: .bottom) {
                     LookPanel(camera: camera).presentationCompactAdaptation(.popover)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: isVideo ? .topLeading : .bottomLeading)
+                // Top right, clear of the lens row and the pro dials at the bottom.
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                 .padding(.horizontal, 12)
-                .padding(.vertical, isVideo ? 70 : 64)
+                .padding(.top, isVideo ? 52 : 0)
             }
             if showZoom {
                 Text(zoomText)
