@@ -61,14 +61,18 @@ enum RawDeveloper {
     enum DevelopError: Error { case unreadable, encode }
 
     /// Develops DNG data (Apple ProRAW or Bayer RAW) into a full size HEIC.
-    static func develop(_ dng: Data, look: Look, quality: Double = 0.9) throws -> Data {
+    static func develop(_ dng: Data, look: Look, scene: SmartScene = .general, quality: Double = 0.9) throws -> Data {
         guard let raw = CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image") else {
             throw DevelopError.unreadable
         }
         configure(raw, recipe: look.recipe)
-        raw.exposure += autoExposure(raw)
+        if raw.isLuminanceNoiseReductionSupported, scene.noiseReduction > look.recipe.noiseReduction {
+            raw.luminanceNoiseReductionAmount *= scene.noiseReduction / max(look.recipe.noiseReduction, 0.01)
+        }
+        raw.exposure += min(autoExposure(raw), scene.maxLift)
         guard let developed = raw.outputImage else { throw DevelopError.unreadable }
-        let image = finish(developed, recipe: look.recipe)
+        let styled = SceneLook.apply(scene, to: developed, mono: look == .mono, context: context)
+        let image = finish(styled, recipe: look.recipe)
         let space = CGColorSpace(name: look == .mono ? CGColorSpace.sRGB : CGColorSpace.displayP3)!
         let options: [CIImageRepresentationOption: Any] = [
             CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): quality,
@@ -123,6 +127,8 @@ enum RawDeveloper {
         return min(max(stops, 0), 0.7)
     }
 
+    static var sharedContext: CIContext { context }
+
     static func finish(_ image: CIImage, recipe: Look.Recipe) -> CIImage {
         var out = image
         if recipe.vibrance != 0 {
@@ -152,5 +158,137 @@ enum RawDeveloper {
             kCGImageSourceThumbnailMaxPixelSize: maxPixel,
         ]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+}
+
+/// Scene looks for Smart mode, applied after the RAW develop. Sky changes go through a sky mask so the ground
+/// and people stay natural.
+enum SceneLook {
+    static func apply(_ scene: SmartScene, to image: CIImage, mono: Bool, context: CIContext) -> CIImage {
+        guard scene != .general, !image.extent.isInfinite, image.extent.width > 16 else { return image }
+        let extent = image.extent
+        let mask = skyMask(for: image, scene: scene, context: context)
+        let px = extent.width / 4000
+        switch scene {
+        case .daySky:
+            // Richer sky: a little darker, cooler, more cloud definition. Gentle highlight roll-off everywhere.
+            let base = highlights(image, amount: 0.9, shadows: 0.05).vibrance(0.06)
+            guard let mask else { return base }
+            let sky = base.exposure(-0.4).clarity(radius: 24 * px, amount: 0.35).vibrance(0.2)
+                .channels(r: 0.97, g: 1.0, b: 1.04)
+            return sky.blended(over: base, mask: mask).cropped(to: extent)
+        case .goldenHour:
+            // Warm and cinematic: protect the sun, lift shadows a touch, pop warm clouds.
+            var base = highlights(image, amount: 0.78, shadows: 0.15)
+            if !mono { base = base.channels(r: 1.05, g: 1.01, b: 0.93) }
+            base = base.sCurve()
+            guard let mask else { return base.cropped(to: extent) }
+            let sky = base.exposure(-0.2).clarity(radius: 24 * px, amount: 0.4).vibrance(0.25)
+            return sky.blended(over: base, mask: mask).cropped(to: extent)
+        case .night:
+            // Keep the sky dark and clean: tame orange light pollution and make stars a little crisper.
+            guard let mask else { return image }
+            let sky = image.saturation(0.7).clarity(radius: max(1, 1.5 * px), amount: 0.6)
+            return sky.blended(over: image, mask: mask).cropped(to: extent)
+        case .lowLight:
+            return highlights(image, amount: 0.95, shadows: 0.1)
+        case .general:
+            return image
+        }
+    }
+
+    private static func highlights(_ image: CIImage, amount: Float, shadows: Float) -> CIImage {
+        let f = CIFilter.highlightShadowAdjust()
+        f.inputImage = image
+        f.highlightAmount = amount
+        f.shadowAmount = shadows
+        return f.outputImage?.cropped(to: image.extent) ?? image
+    }
+
+    /// A soft full size sky mask, or nil when there's no sky to speak of.
+    static func skyMask(for image: CIImage, scene: SmartScene, context: CIContext) -> CIImage? {
+        let extent = image.extent
+        let w = 256, h = max(8, Int((CGFloat(w) * extent.height / extent.width).rounded()))
+        let scale = CGFloat(w) / extent.width
+        let small = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY)
+            .scaledBy(x: scale, y: scale))
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        context.render(small, toBitmap: &rgba, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                       format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        // Bitmaps from Core Image (and images made from bitmaps) put the top row first, which the finder expects.
+        let bits = SkyMask.compute(rgba: rgba, width: w, height: h, scene: scene)
+        guard bits.contains(255) else { return nil }
+        let maskImage = CIImage(bitmapData: Data(bits), bytesPerRow: w, size: CGSize(width: w, height: h),
+                                format: .L8, colorSpace: nil)
+        let up = maskImage.transformed(by: CGAffineTransform(scaleX: extent.width / CGFloat(w), y: extent.height / CGFloat(h))
+            .concatenating(CGAffineTransform(translationX: extent.minX, y: extent.minY)))
+        let blur = CIFilter.gaussianBlur()
+        blur.inputImage = up.clampedToExtent()
+        blur.radius = Float(extent.width / CGFloat(w) * 2.5)
+        return blur.outputImage?.cropped(to: extent)
+    }
+}
+
+private extension CIImage {
+    func exposure(_ ev: Float) -> CIImage {
+        let f = CIFilter.exposureAdjust()
+        f.inputImage = self
+        f.ev = ev
+        return f.outputImage ?? self
+    }
+
+    func vibrance(_ amount: Float) -> CIImage {
+        let f = CIFilter.vibrance()
+        f.inputImage = self
+        f.amount = amount
+        return f.outputImage ?? self
+    }
+
+    func saturation(_ amount: Float) -> CIImage {
+        let f = CIFilter.colorControls()
+        f.inputImage = self
+        f.saturation = amount
+        f.contrast = 1
+        f.brightness = 0
+        return f.outputImage ?? self
+    }
+
+    /// Local contrast: a wide, gentle unsharp mask.
+    func clarity(radius: CGFloat, amount: Float) -> CIImage {
+        let f = CIFilter.unsharpMask()
+        f.inputImage = self.clampedToExtent()
+        f.radius = Float(radius)
+        f.intensity = amount
+        return f.outputImage?.cropped(to: extent) ?? self
+    }
+
+    func channels(r: CGFloat, g: CGFloat, b: CGFloat) -> CIImage {
+        let f = CIFilter.colorMatrix()
+        f.inputImage = self
+        f.rVector = CIVector(x: r, y: 0, z: 0, w: 0)
+        f.gVector = CIVector(x: 0, y: g, z: 0, w: 0)
+        f.bVector = CIVector(x: 0, y: 0, z: b, w: 0)
+        f.aVector = CIVector(x: 0, y: 0, z: 0, w: 1)
+        return f.outputImage ?? self
+    }
+
+    /// A mild film like S curve.
+    func sCurve() -> CIImage {
+        let f = CIFilter.toneCurve()
+        f.inputImage = self
+        f.point0 = CGPoint(x: 0, y: 0)
+        f.point1 = CGPoint(x: 0.25, y: 0.225)
+        f.point2 = CGPoint(x: 0.5, y: 0.5)
+        f.point3 = CGPoint(x: 0.75, y: 0.775)
+        f.point4 = CGPoint(x: 1, y: 1)
+        return f.outputImage ?? self
+    }
+
+    func blended(over background: CIImage, mask: CIImage) -> CIImage {
+        let f = CIFilter.blendWithMask()
+        f.inputImage = self
+        f.backgroundImage = background
+        f.maskImage = mask
+        return f.outputImage ?? background
     }
 }

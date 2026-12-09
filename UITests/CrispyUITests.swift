@@ -24,6 +24,12 @@ final class CrispyUITests: XCTestCase {
         app.buttons["pro.shutter"].tap()
         XCTAssertTrue(app.otherElements["ruler"].waitForExistence(timeout: 5) || app.descendants(matching: .any)["ruler"].exists)
 
+        // Smart badge toggles Smart scenes off and back on.
+        let smart = app.buttons["smartBadge"]
+        XCTAssertTrue(smart.waitForExistence(timeout: 5))
+        smart.tap()
+        smart.tap()
+
         // Timer cycles 3 s, 10 s, off.
         let timer = app.buttons["timer"]
         XCTAssertTrue(timer.exists)

@@ -3,6 +3,7 @@ import Combine
 import CoreImage
 import Photos
 import UIKit
+import Vision
 
 struct LensOption: Identifiable, Hashable {
     let id: String
@@ -45,6 +46,8 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
         didSet {
             settings.save()
             zebrasOn = settings.zebras
+            smartOn = settings.smart
+            if !settings.smart { scene = .general }
             if settings != oldValue { settingsChanged(from: oldValue) }
         }
     }
@@ -90,6 +93,13 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
 
     /// The view asks for focus peaking only while it helps (manual focus).
     var wantsPeaking = false
+    /// What Smart mode sees right now (steady, without flicker).
+    @Published private(set) var scene: SmartScene = .general
+    private var stabilizer = SceneStabilizer()
+    private var smartOn = true
+    private var labelScores: (sky: Double, sunset: Double, night: Double) = (0, 0, 0)
+    private var labeling = false
+    private let labelQueue = DispatchQueue(label: "crispy.camera.labels", qos: .utility)
     private var zebrasOn = false
 
     let session = AVCaptureSession()
@@ -106,7 +116,7 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
     private var subjectObserver: NSObjectProtocol?
     private var configured = false
     private var frameCounter = 0
-    private var pending: [Int64: (PhotoFormat, Look, Bool)] = [:]
+    private var pending: [Int64: (PhotoFormat, Look, Bool, SmartScene)] = [:]
     private let pendingLock = NSLock()
     /// Exposure the lock was taken at; dragging while locked moves away from it.
     private var lockBase: (iso: Float, duration: CMTime)?
@@ -115,6 +125,7 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
     override init() {
         super.init()
         zebrasOn = settings.zebras
+        smartOn = settings.smart
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
     }
 
@@ -723,6 +734,7 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
         guard canShoot else { return }
         isCapturing = true
         let look = self.look, settings = self.settings
+        let scene = settings.smart && !manualExposure && !manualWhiteBalance ? self.scene : .general
         let angle = Self.captureAngle(for: UIDevice.current.orientation)
         sessionQueue.async {
             let photoSettings = self.photoSettings(for: settings)
@@ -730,7 +742,7 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
                 connection.videoRotationAngle = angle
             }
             self.pendingLock.lock()
-            self.pending[photoSettings.uniqueID] = (settings.format, look, settings.keepRAW)
+            self.pending[photoSettings.uniqueID] = (settings.format, look, settings.keepRAW, scene)
             self.pendingLock.unlock()
             self.photoOutput.capturePhoto(with: photoSettings, delegate: self)
         }
@@ -867,7 +879,7 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
         pendingLock.lock()
         let job = pending.removeValue(forKey: photo.resolvedSettings.uniqueID)
         pendingLock.unlock()
-        let (format, look, keepRAW) = job ?? (PhotoFormat.crispy, Look.natural, false)
+        let (format, look, keepRAW, scene) = job ?? (PhotoFormat.crispy, Look.natural, false, SmartScene.general)
         guard error == nil, let data = photo.fileDataRepresentation() else {
             finishCapture(thumbnail: nil, message: "That shot didn't come through. Try again.")
             return
@@ -887,7 +899,7 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
                     }
                     return
                 }
-                let processed = try autoreleasepool { try isRaw ? RawDeveloper.develop(data, look: look) : data }
+                let processed = try autoreleasepool { try isRaw ? RawDeveloper.develop(data, look: look, scene: scene) : data }
                 if isRaw, let developed = RawDeveloper.thumbnail(processed, fast: true) {
                     DispatchQueue.main.async { self.lastThumbnail = UIImage(cgImage: developed) }
                 }
@@ -947,6 +959,35 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
             let image = (peaking || zebras) ? FrameOverlay.make(pixelBuffer, peaking: peaking, zebras: zebras) : nil
             DispatchQueue.main.async { if image != nil || self.overlay != nil { self.overlay = image } }
         }
+        if smartOn, frameCounter % 12 == 0 { detectScene(pixelBuffer) }
+    }
+
+    /// Smart mode: reads light level, sky color and Vision labels about three times a second.
+    private func detectScene(_ buffer: CVPixelBuffer) {
+        guard let device, let top = SceneStats.top(buffer) else { return }
+        if frameCounter % 36 == 0, !labeling {
+            labeling = true
+            labelQueue.async {
+                let request = VNClassifyImageRequest()
+                let handler = VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up, options: [:])
+                try? handler.perform([request])
+                let labels = (request.results ?? []).prefix(40).map { ($0.identifier, $0.confidence) }
+                let scores = SceneLabels.scores(labels)
+                self.videoQueue.async {
+                    self.labelScores = scores
+                    self.labeling = false
+                }
+            }
+        }
+        let signals = SceneSignals(
+            sceneEV: SceneSignals.ev(aperture: Double(device.lensAperture), seconds: device.exposureDuration.seconds,
+                                     iso: Double(device.iso)),
+            topBrightness: top.brightness, topBlue: top.blue, topWarm: top.warm, topTexture: top.texture,
+            hour: Calendar.current.component(.hour, from: Date()),
+            skyLabel: labelScores.sky, sunsetLabel: labelScores.sunset, nightLabel: labelScores.night)
+        let (raw, confidence) = SceneClassifier.classify(signals)
+        let steady = stabilizer.update(raw, confidence: confidence)
+        DispatchQueue.main.async { if self.scene != steady, self.settings.smart { self.scene = steady } }
     }
 }
 

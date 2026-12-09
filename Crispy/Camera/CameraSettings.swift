@@ -153,6 +153,8 @@ enum CameraMode: String, Codable {
 /// Every camera setting the user can change. Defaults aim for the best possible quality.
 struct CameraSettings: Codable, Equatable {
     var format: PhotoFormat = .crispy
+    /// Smart mode: detect the scene (sky, golden hour, night, low light) and develop for it.
+    var smart = true
     var keepRAW = false
     /// Megapixels to capture at. 0 means the largest the lens can do.
     var megapixels = 0
@@ -186,6 +188,7 @@ struct CameraSettings: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = CameraSettings()
         format = (try? c.decode(PhotoFormat.self, forKey: .format)) ?? d.format
+        smart = (try? c.decode(Bool.self, forKey: .smart)) ?? d.smart
         keepRAW = (try? c.decode(Bool.self, forKey: .keepRAW)) ?? d.keepRAW
         megapixels = (try? c.decode(Int.self, forKey: .megapixels)) ?? d.megapixels
         processing = (try? c.decode(Processing.self, forKey: .processing)) ?? d.processing
