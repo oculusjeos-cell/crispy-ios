@@ -194,6 +194,7 @@ struct EditorView: View {
                     .foregroundStyle(selected ? Theme.accent : .white)
                     .frame(maxWidth: .infinity).frame(height: 54)
                     .background(Capsule().fill(selected ? Color.white.opacity(0.12) : .clear))
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("tool.\(item.rawValue)")

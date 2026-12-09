@@ -301,6 +301,8 @@ struct ModeSwitch: View {
                 .tracking(1.4)
                 .foregroundStyle(selected ? Theme.accent : .white.opacity(0.65))
                 .padding(.vertical, 6)
+                .padding(.horizontal, 8)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
