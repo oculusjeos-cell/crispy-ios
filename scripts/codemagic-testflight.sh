@@ -92,6 +92,14 @@ if [ $status -ne 0 ]; then
   fi
 fi
 app=$(ls -d "$archive"/Products/Applications/*.app | head -1)
+# Fail if the archived app lost the capabilities its entitlements file asks for (an export would drop them silently).
+if [ -n "${APP_ENTITLEMENTS:-}" ]; then
+  for want in applesignin ubiquity; do
+    if grep -q "$want" "$APP_ENTITLEMENTS" && ! codesign -d --entitlements - --xml "$app" 2>/dev/null | plutil -p - | grep -q "$want"; then
+      echo "error: the archived app lost its $want entitlement"; exit 1
+    fi
+  done
+fi
 /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleShortVersionString' -c 'Print :CFBundleVersion' "$app/Info.plist"
 
 destination=upload
