@@ -19,7 +19,10 @@ struct RootView: View {
     var body: some View {
         ZStack {
             if isScan {
-                ScanHomeView(store: store) { switchTo(scan: false) }
+                ScanHomeView(store: store) { mode in
+                    camera.setMode(mode)
+                    switchTo(scan: false)
+                }
                     .transition(.opacity)
             } else {
                 CameraView(camera: camera) { switchTo(scan: true) }

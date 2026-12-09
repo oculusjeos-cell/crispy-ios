@@ -268,6 +268,84 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(Look.mono.recipe.saturation, 0)
     }
 
+    func testBestQualityDefaults() {
+        let best = CameraSettings.best
+        XCTAssertEqual(best.format, .crispy)
+        XCTAssertEqual(best.megapixels, 0, "largest size by default")
+        XCTAssertEqual(best.processing, .quality)
+        XCTAssertEqual(best.videoResolution, .uhd4K)
+        XCTAssertEqual(best.videoColor, .hdr)
+        XCTAssertEqual(best.flash, .off)
+    }
+
+    func testSettingsSurviveOldAndPartialData() throws {
+        let suite = "crispy-tests-\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "camera.pureSensor")
+        defaults.set(true, forKey: "camera.keepRAW")
+        let migrated = CameraSettings.load(defaults)
+        XCTAssertEqual(migrated.format, .bayerRAW)
+        XCTAssertTrue(migrated.keepRAW)
+
+        var changed = CameraSettings()
+        changed.frameRate = 60
+        changed.codec = .proRes
+        changed.save(defaults)
+        XCTAssertEqual(CameraSettings.load(defaults), changed)
+
+        let partial = #"{"frameRate":24,"format":"somethingNew"}"#.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(CameraSettings.self, from: partial)
+        XCTAssertEqual(decoded.frameRate, 24)
+        XCTAssertEqual(decoded.format, .crispy, "unknown values fall back to the default")
+    }
+
+    func testFormatPickerPrefersExactSizeRateAndColor() {
+        let formats = [
+            FormatSpec(width: 1920, height: 1080, maxFrameRate: 240, supportsHDR: false, supportsLog: false, isBinned: true),
+            FormatSpec(width: 3840, height: 2160, maxFrameRate: 30, supportsHDR: false, supportsLog: false),
+            FormatSpec(width: 3840, height: 2160, maxFrameRate: 60, supportsHDR: true, supportsLog: true),
+            FormatSpec(width: 4032, height: 3024, maxFrameRate: 30, supportsHDR: false, supportsLog: false),
+        ]
+        XCTAssertEqual(FormatPicker.pick(formats, resolution: .uhd4K, frameRate: 30, color: .hdr), 2)
+        XCTAssertEqual(FormatPicker.pick(formats, resolution: .uhd4K, frameRate: 30, color: .sdr), 1)
+        XCTAssertEqual(FormatPicker.pick(formats, resolution: .uhd4K, frameRate: 60, color: .sdr), 2)
+        XCTAssertEqual(FormatPicker.pick(formats, resolution: .hd1080, frameRate: 240, color: .sdr), 0)
+        XCTAssertNil(FormatPicker.pick([formats[3]], resolution: .uhd4K, frameRate: 30, color: .sdr), "4:3 never stands in for 16:9")
+        XCTAssertEqual(FormatPicker.frameRates(formats, resolution: .uhd4K), [24, 25, 30, 60])
+        XCTAssertEqual(FormatPicker.frameRates(formats, resolution: .hd1080).last, 240)
+    }
+
+    func testExposureDragAndZoomMath() {
+        XCTAssertEqual(ExposureMath.bias(start: 0, dragY: -100, range: -2...2), 1, accuracy: 1e-6)
+        XCTAssertEqual(ExposureMath.bias(start: 0, dragY: 900, range: -2...2), -2)
+        XCTAssertEqual(ExposureMath.zoom(start: 2, scale: 1.5, range: 1...10), 3)
+        XCTAssertEqual(ExposureMath.zoom(start: 2, scale: 20, range: 1...10), 10)
+        XCTAssertEqual(ExposureMath.megapixels(width: 8064, height: 6048), 48)
+        XCTAssertEqual(ExposureMath.megapixels(width: 4032, height: 3024), 12)
+        XCTAssertEqual(DurationFormat.clock(75), "01:15")
+        XCTAssertEqual(DurationFormat.clock(3725), "1:02:05")
+    }
+
+    func testPeakingAndZebras() {
+        // Left half dark, right half white: one hard vertical edge, and blown highlights on the right.
+        let width = 60, height = 30
+        var luma = [UInt8](repeating: 20, count: width * height)
+        for y in 0..<height { for x in 31..<width { luma[y * width + x] = 255 } }
+        luma.withUnsafeBufferPointer { buffer in
+            let peaks = FrameOverlay.marks(luma: buffer, width: width, height: height, rowBytes: width, peaking: true, zebras: false)
+            let lit = stride(from: 3, to: peaks.pixels.count, by: 4).filter { peaks.pixels[$0] > 0 }.count
+            XCTAssertGreaterThan(lit, 0, "the edge glows")
+            XCTAssertLessThan(lit, peaks.width * peaks.height / 4, "flat areas stay clear")
+
+            let zebras = FrameOverlay.marks(luma: buffer, width: width, height: height, rowBytes: width, peaking: false, zebras: true)
+            let leftLit = (0..<zebras.height).flatMap { y in (0..<zebras.width / 3).map { x in zebras.pixels[(y * zebras.width + x) * 4 + 3] } }
+            XCTAssertTrue(leftLit.allSatisfy { $0 == 0 }, "no stripes on the dark side")
+            XCTAssertTrue(zebras.pixels.contains(255), "stripes on the blown side")
+            XCTAssertNotNil(FrameOverlay.render(luma: buffer, width: width, height: height, rowBytes: width, peaking: true, zebras: true))
+        }
+    }
+
     func testLengthFormatMeters() {
         XCTAssertFalse(LengthFormat.string(4.4).isEmpty)
     }

@@ -4,8 +4,8 @@ import Photos
 import SwiftUI
 
 enum PhotoSaver {
-    /// Saves a developed photo, with the original RAW attached when given.
-    static func save(_ photo: Data, raw: Data?, completion: @escaping (String?) -> Void) {
+    /// Saves a photo (with `type` as its file type when it isn't HEIC or JPEG), with the original RAW attached when given.
+    static func save(_ photo: Data, type: String?, raw: Data?, completion: @escaping (String?) -> Void) {
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             guard status == .authorized || status == .limited else {
                 completion("Allow Crispy to add photos in Settings to save your shots.")
@@ -13,7 +13,12 @@ enum PhotoSaver {
             }
             PHPhotoLibrary.shared().performChanges({
                 let request = PHAssetCreationRequest.forAsset()
-                request.addResource(with: .photo, data: photo, options: nil)
+                var photoOptions: PHAssetResourceCreationOptions?
+                if let type {
+                    photoOptions = PHAssetResourceCreationOptions()
+                    photoOptions?.uniformTypeIdentifier = type
+                }
+                request.addResource(with: .photo, data: photo, options: photoOptions)
                 if let raw {
                     let options = PHAssetResourceCreationOptions()
                     options.uniformTypeIdentifier = "com.adobe.raw-image"
@@ -21,6 +26,23 @@ enum PhotoSaver {
                 }
             }) { ok, _ in
                 completion(ok ? nil : "Couldn't save that photo.")
+            }
+        }
+    }
+
+    /// Saves a recorded movie file.
+    static func saveVideo(_ url: URL, completion: @escaping (String?) -> Void) {
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                completion("Allow Crispy to add photos in Settings to save your videos.")
+                return
+            }
+            PHPhotoLibrary.shared().performChanges({
+                let options = PHAssetResourceCreationOptions()
+                options.shouldMoveFile = false
+                PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: url, options: options)
+            }) { ok, _ in
+                completion(ok ? nil : "Couldn't save that video.")
             }
         }
     }
