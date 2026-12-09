@@ -59,10 +59,44 @@ struct ScanEdits: Codable, Equatable {
     var finish: Finish = .original
     var scale: Float = 1
     var yawDegrees: Float = 0
+    /// Extra rotation applied before the yaw, as a quaternion (ix, iy, iz, r). Levels a crooked scan.
+    var tilt = SIMD4<Float>(0, 0, 0, 1)
+    /// Per axis stretch in the edited frame (x wide, y tall, z long).
+    var stretch = SIMD3<Float>(1, 1, 1)
     var crop = CropBox()
     var labels: [LabelItem] = []
+    /// Bumped whenever the scan's geometry is edited (sculpt, cleanup). The mesh itself is saved next to the scan.
+    var geometryRevision = 0
 
     var isUnedited: Bool { self == ScanEdits() }
+
+    var tiltRotation: simd_quatf {
+        get { simd_normalize(simd_quatf(vector: tilt)) }
+        set { tilt = simd_normalize(newValue).vector }
+    }
+
+    /// Full rotation from the scan's frame to the edited frame.
+    var rotation: simd_quatf { MeshOps.rotationY(degrees: yawDegrees) * tiltRotation }
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case paint, finish, scale, yawDegrees, tilt, stretch, crop, labels, geometryRevision
+    }
+
+    /// Older saves lack the newer keys, so every key is optional.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        paint = try c.decodeIfPresent(Paint.self, forKey: .paint)
+        finish = try c.decodeIfPresent(Finish.self, forKey: .finish) ?? .original
+        scale = try c.decodeIfPresent(Float.self, forKey: .scale) ?? 1
+        yawDegrees = try c.decodeIfPresent(Float.self, forKey: .yawDegrees) ?? 0
+        tilt = try c.decodeIfPresent(SIMD4<Float>.self, forKey: .tilt) ?? SIMD4(0, 0, 0, 1)
+        stretch = try c.decodeIfPresent(SIMD3<Float>.self, forKey: .stretch) ?? SIMD3(1, 1, 1)
+        crop = try c.decodeIfPresent(CropBox.self, forKey: .crop) ?? CropBox()
+        labels = try c.decodeIfPresent([LabelItem].self, forKey: .labels) ?? []
+        geometryRevision = try c.decodeIfPresent(Int.self, forKey: .geometryRevision) ?? 0
+    }
 }
 
 enum ColorHex {

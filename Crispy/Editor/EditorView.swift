@@ -1,5 +1,6 @@
 import ARKit
 import QuickLook
+import simd
 import SwiftUI
 
 struct EditorView: View {
@@ -7,6 +8,7 @@ struct EditorView: View {
     var onClose: () -> Void
 
     @State private var tool: EditorTool?
+    @State private var group: EditorTool.Group = .shape
     @State private var showExport = false
     @State private var arURL: URL?
     @State private var renaming = false
@@ -29,7 +31,10 @@ struct EditorView: View {
                            startRadius: 20, endRadius: 520)
                 .ignoresSafeArea()
             if let display = model.display {
-                ModelViewport(model: display, showNose: tool == .turn, onTap: placementHandler)
+                ModelViewport(model: display, revision: model.displayRevision, showNose: tool == .transform,
+                              mode: viewportMode,
+                              overlay: tool == .select || tool == .clean ? model.selectionOverlay : nil,
+                              overlayRevision: model.selectionRevision, actions: viewportActions)
                     .ignoresSafeArea()
             } else if let error = model.loadError {
                 VStack(spacing: 10) {
@@ -74,6 +79,14 @@ struct EditorView: View {
         .preferredColorScheme(.dark)
         .animation(.spring(response: 0.36, dampingFraction: 0.86), value: tool)
         .onAppear { model.load() }
+        .onChange(of: tool) { _, new in
+            if new == .sculpt || new == .select { model.prepareEngine() }
+        }
+        .onChange(of: model.notice) { _, new in
+            guard let new else { return }
+            toast = new
+            model.notice = nil
+        }
         .sheet(isPresented: $showExport) { ExportSheet(model: model) }
         .fullScreenCover(item: Binding(get: { arURL.map(IdentifiedURL.init) }, set: { arURL = $0?.url })) { item in
             ARPreview(url: item.url).ignoresSafeArea()
@@ -109,8 +122,40 @@ struct EditorView: View {
         switch tool {
         case .text: "Tap the model to place your text"
         case .sticker: "Tap the model to stick it on"
+        case .select: model.selection.isEmpty ? "Paint over the parts you want" : nil
         default: nil
         }
+    }
+
+    private var viewportMode: ViewportMode {
+        switch tool {
+        case .sculpt: .brush(radius: CGFloat(model.brushSize))
+        case .select: .brush(radius: CGFloat(model.selectSize))
+        case .transform: .gizmo
+        default: .orbit
+        }
+    }
+
+    private var viewportActions: ViewportActions {
+        var actions = ViewportActions()
+        actions.onTap = placementHandler
+        let model = self.model
+        switch tool {
+        case .sculpt:
+            actions.onBrush = { point, radius, began in
+                if began { model.beginStroke(at: point, radius: radius) } else { model.stroke(at: point, radius: radius) }
+            }
+            actions.onBrushDrag = { delta in model.grab(by: delta) }
+            actions.onBrushEnd = { model.endStroke() }
+        case .select:
+            actions.onBrush = { point, radius, began in model.selectStroke(at: point, radius: radius, began: began) }
+        case .transform:
+            actions.onRotate = { axis, radians in model.rotate(axis: axis, radians: radians) }
+            actions.onStretch = { axis, factor in model.stretch(axis: axis, by: factor) }
+        default:
+            break
+        }
+        return actions
     }
 
     private var topBar: some View {
@@ -138,6 +183,22 @@ struct EditorView: View {
             }
             Spacer(minLength: 0)
             if model.isWorking { ProgressView().tint(.white) }
+            Button { model.undo() } label: {
+                Image(systemName: "arrow.uturn.backward").font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 44, height: 44).glassCircle()
+            }
+            .disabled(!model.canUndo)
+            .opacity(model.canUndo ? 1 : 0.4)
+            .accessibilityLabel("Undo")
+            .accessibilityIdentifier("undo")
+            Button { model.redo() } label: {
+                Image(systemName: "arrow.uturn.forward").font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 44, height: 44).glassCircle()
+            }
+            .disabled(!model.canRedo)
+            .opacity(model.canRedo ? 1 : 0.4)
+            .accessibilityLabel("Redo")
+            .accessibilityIdentifier("redo")
             Button {
                 Task {
                     do { arURL = try await model.export(.usdz) } catch { toast = "Couldn't open AR" }
@@ -180,8 +241,34 @@ struct EditorView: View {
     }
 
     private var dock: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 6) {
+                ForEach(EditorTool.Group.allCases) { item in
+                    let selected = group == item
+                    Button {
+                        guard group != item else { return }
+                        group = item
+                        if let current = tool, current.group != item { tool = nil }
+                        UISelectionFeedbackGenerator().selectionChanged()
+                    } label: {
+                        Text(item.title)
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .foregroundStyle(selected ? .black : .white)
+                            .padding(.horizontal, 16).frame(height: 30)
+                            .background(Capsule().fill(selected ? Color.white : Color.white.opacity(0.1)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("group.\(item.rawValue)")
+                }
+            }
+            toolRow
+        }
+        .disabled(model.display == nil)
+    }
+
+    private var toolRow: some View {
         HStack(spacing: 2) {
-            ForEach(EditorTool.allCases) { item in
+            ForEach(EditorTool.tools(in: group)) { item in
                 let selected = tool == item
                 Button {
                     tool = selected ? nil : item
@@ -202,7 +289,6 @@ struct EditorView: View {
         }
         .padding(5)
         .glassCapsule()
-        .disabled(model.display == nil)
     }
 }
 

@@ -26,7 +26,10 @@ struct EditorPanel: View {
             case .cut: cut
             case .text: text
             case .sticker: stickerPanel
-            case .turn: turn
+            case .sculpt: sculpt
+            case .select: select
+            case .clean: clean
+            case .transform: transform
             }
         }
         .padding(16)
@@ -259,27 +262,216 @@ struct EditorPanel: View {
         }
     }
 
-    // MARK: Turn
+    // MARK: Sculpt
 
-    private var turn: some View {
+    private var sculpt: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                CapsLabel("Turn")
+                CapsLabel("Sculpt")
                 Spacer()
-                Text("\(Int(model.edits.yawDegrees))°").font(.system(size: 15, weight: .heavy, design: .rounded))
-                    .monospacedDigit().foregroundStyle(Theme.accent)
+                Text("\(model.triangleCount.formatted()) triangles").font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .monospacedDigit().foregroundStyle(Theme.secondaryText)
             }
-            Text("Point the arrow where the front of your car faces. Redline uses it to drive the car on the map.")
-                .font(.system(size: 13, design: .rounded)).foregroundStyle(.white.opacity(0.7))
-                .fixedSize(horizontal: false, vertical: true)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(SculptBrush.allCases) { item in
+                        let selected = model.brush == item
+                        Button { model.brush = item } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: item.symbol).font(.system(size: 17, weight: .semibold))
+                                Text(item.title).font(.system(size: 11, weight: .semibold, design: .rounded))
+                            }
+                            .foregroundStyle(selected ? .black : .white)
+                            .frame(width: 62, height: 52)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(selected ? Theme.accent : Color.white.opacity(0.08)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("brush.\(item.rawValue)")
+                    }
+                }
+            }
+            labeledSlider("Size", value: $model.brushSize, range: 12...220, display: "\(Int(model.brushSize))")
+            labeledSlider("Strength", value: $model.brushStrength, range: 0.05...1, display: "\(Int(model.brushStrength * 100))%")
+            HStack(spacing: 8) {
+                toggleChip("Mirror", symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", isOn: $model.mirrorX)
+                    .accessibilityIdentifier("sculpt.mirror")
+                if model.brush.canInvert {
+                    toggleChip("Dig in", symbol: "minus.circle", isOn: $model.brushInvert)
+                }
+                Spacer(minLength: 0)
+            }
+            hint("One finger on the model sculpts. Drag the background to turn, pinch to zoom.")
+        }
+    }
+
+    // MARK: Select
+
+    private var select: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                CapsLabel("Select")
+                Spacer()
+                Text(model.selection.isEmpty ? "Paint over the model" : "\(model.selection.count.formatted()) selected")
+                    .font(.system(size: 12, weight: .semibold, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(model.selection.isEmpty ? Theme.secondaryText : Theme.accent)
+                    .accessibilityIdentifier("selectionCount")
+            }
+            HStack(spacing: 8) {
+                Picker("Mode", selection: $model.selectMode) {
+                    ForEach(SelectMode.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 140)
+                Slider(value: $model.selectSize, in: 8...160).tint(Theme.accent)
+            }
+            HStack(spacing: 8) {
+                smallButton("All", id: "select.all") { model.selectAll() }
+                smallButton("None", id: "select.none") { model.clearSelection() }
+                smallButton("Invert", id: "select.invert") { model.invertSelection() }
+                smallButton("Linked", id: "select.linked") { model.selectConnected() }
+            }
+            HStack(spacing: 8) {
+                actionButton("Delete", symbol: "trash", id: "select.delete", destructive: true) { model.deleteSelection() }
+                actionButton("Keep", symbol: "checkmark.circle", id: "select.keep") { model.keepSelection() }
+                actionButton("Smooth", symbol: "drop", id: "select.smooth") { model.smoothAll() }
+                actionButton("Detail", symbol: "square.grid.3x3", id: "select.detail") { model.subdivide() }
+            }
+            .disabled(model.selection.isEmpty)
+            .opacity(model.selection.isEmpty ? 0.45 : 1)
+        }
+    }
+
+    // MARK: Clean
+
+    private var clean: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                CapsLabel("Clean up")
+                Spacer()
+                Text("\(model.triangleCount.formatted()) triangles").font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .monospacedDigit().foregroundStyle(Theme.secondaryText)
+                    .accessibilityIdentifier("triangleCount")
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                actionButton("Loose bits", symbol: "sparkles.rectangle.stack", id: "clean.loose") { model.removeLooseBits() }
+                actionButton("Fill holes", symbol: "circle.dashed.inset.filled", id: "clean.fill") { model.fillHoles() }
+                actionButton("Smooth", symbol: "drop", id: "clean.smooth") { model.smoothAll() }
+                actionButton("Add detail", symbol: "square.grid.3x3", id: "clean.detail") { model.subdivide() }
+                actionButton("Flip", symbol: "arrow.left.and.right", id: "clean.flip") { model.flip() }
+                Menu {
+                    Button("Copy right side to left") { model.symmetrize(keepRight: true) }
+                    Button("Copy left side to right") { model.symmetrize(keepRight: false) }
+                } label: {
+                    actionLabel("Symmetry", symbol: "square.split.2x1", destructive: false)
+                }
+                .accessibilityIdentifier("clean.symmetry")
+            }
+            HStack(spacing: 8) {
+                Text("Simplify").font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(.white.opacity(0.75))
+                    .frame(width: 66, alignment: .leading)
+                ForEach([75, 50, 25, 10], id: \.self) { percent in
+                    smallButton("\(percent)%", id: "simplify.\(percent)") { model.simplify(keep: Float(percent) / 100) }
+                }
+            }
+            if model.hasGeometryEdits {
+                Button { model.resetGeometry() } label: {
+                    Label("Back to original scan", systemImage: "arrow.counterclockwise")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                }
+                .tint(Theme.accent)
+            }
+        }
+    }
+
+    // MARK: Transform
+
+    private var transform: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                CapsLabel("Move")
+                Spacer()
+                Button("Reset") { model.resetTransform() }
+                    .font(.system(size: 13, weight: .semibold, design: .rounded)).tint(Theme.accent)
+            }
+            hint("Drag a ring to turn, a cube to stretch. The arrow shows the front for Redline.")
             HStack(spacing: 10) {
                 stepButton("rotate.left", -90)
                 Slider(value: Binding(get: { Double(model.edits.yawDegrees) }, set: { model.edits.yawDegrees = Float($0.rounded()) }),
                        in: -180...180)
                     .tint(Theme.accent)
+                    .accessibilityIdentifier("turn.yaw")
                 stepButton("rotate.right", 90)
+                Text("\(Int(model.edits.yawDegrees))°").font(.system(size: 13, weight: .heavy, design: .rounded))
+                    .monospacedDigit().foregroundStyle(Theme.accent).frame(width: 40, alignment: .trailing)
             }
+            HStack(spacing: 8) {
+                smallButton("Tip 90°", id: "turn.pitch") { model.rotate(axis: 0, radians: .pi / 2) }
+                smallButton("Roll 90°", id: "turn.roll") { model.rotate(axis: 2, radians: .pi / 2) }
+                smallButton("Level", id: "turn.level") { model.resetTilt() }
+            }
+            stretchSlider("Wide", axis: 0)
+            stretchSlider("Tall", axis: 1)
+            stretchSlider("Long", axis: 2)
         }
+    }
+
+    private func stretchSlider(_ title: String, axis: Int) -> some View {
+        labeledSlider(title, value: Binding(
+            get: { Double(log2(model.edits.stretch[axis])) },
+            set: { value in
+                var s = model.edits.stretch
+                s[axis] = Float(pow(2, value))
+                model.edits.stretch = s
+            }), range: -2...2, display: "\(Int((model.edits.stretch[axis] * 100).rounded()))%")
+    }
+
+    // MARK: Shared controls
+
+    private func hint(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12, design: .rounded)).foregroundStyle(.white.opacity(0.6))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func toggleChip(_ title: String, symbol: String, isOn: Binding<Bool>) -> some View {
+        Button { isOn.wrappedValue.toggle() } label: {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .foregroundStyle(isOn.wrappedValue ? .black : .white)
+                .padding(.horizontal, 12).frame(height: 34)
+                .background(Capsule().fill(isOn.wrappedValue ? Theme.accent : Color.white.opacity(0.08)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func smallButton(_ title: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity).frame(height: 34)
+                .background(Capsule().fill(Color.white.opacity(0.08)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+    }
+
+    private func actionLabel(_ title: String, symbol: String, destructive: Bool) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: symbol).font(.system(size: 16, weight: .semibold))
+            Text(title).font(.system(size: 11, weight: .semibold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .foregroundStyle(destructive ? Color(red: 1, green: 0.4, blue: 0.4) : .white)
+        .frame(maxWidth: .infinity).frame(height: 52)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.08)))
+    }
+
+    private func actionButton(_ title: String, symbol: String, id: String, destructive: Bool = false,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) { actionLabel(title, symbol: symbol, destructive: destructive) }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(id)
     }
 
     private func stepButton(_ symbol: String, _ delta: Float) -> some View {
