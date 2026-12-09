@@ -190,6 +190,7 @@ struct CameraSettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    Toggle("Smart scenes", isOn: $camera.settings.smart)
                     Picker("Format", selection: $camera.settings.format) {
                         ForEach(PhotoFormat.allCases) { Text($0.title).tag($0) }
                     }
