@@ -25,54 +25,7 @@ struct CameraView: View {
     private var isVideo: Bool { camera.mode == .video }
 
     var body: some View {
-        GeometryReader { geo in
-            let width = geo.size.width
-            let topInset = geo.safeAreaInsets.top
-            // Photo: a 3:4 frame right under the top bar, edge to edge. Video: 9:16 from the top.
-            let frameTop = isVideo ? topInset : topInset + 48
-            let frameHeight = width * (isVideo ? 16.0 / 9.0 : 4.0 / 3.0)
-            let fullHeight = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
-            ZStack(alignment: .top) {
-                Color.black
-                viewfinder
-                    .frame(width: width, height: frameHeight)
-                    .offset(y: frameTop)
-                VStack(spacing: 0) {
-                    topBar
-                        .frame(height: 48)
-                        .padding(.top, topInset)
-                        .background(isVideo ? AnyShapeStyle(LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom))
-                                            : AnyShapeStyle(Color.black))
-                    Spacer(minLength: 0)
-                    VStack(spacing: 14) {
-                        ModeSwitch(selected: isVideo ? .video : .photo) { tab in
-                            switch tab {
-                            case .scan: onScan()
-                            case .photo: camera.setMode(.photo)
-                            case .video:
-                                camera.setMode(.video)
-                                if settings.recordAudio { camera.requestMicrophoneIfNeeded() }
-                            }
-                        }
-                        shutterRow
-                    }
-                    .padding(.top, 12)
-                    .padding(.bottom, max(geo.safeAreaInsets.bottom, 12))
-                    .frame(maxWidth: .infinity)
-                    .background(isVideo ? Color.black.opacity(0.35) : Color.clear)
-                }
-                .frame(height: fullHeight)
-                // Lenses float on the bottom edge of the picture; pro controls sit just above them.
-                VStack(spacing: 10) {
-                    if pro { ProControlsBar(camera: camera, selection: $control).transition(.move(edge: .bottom).combined(with: .opacity)) }
-                    lensBar
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: isVideo ? fullHeight - max(geo.safeAreaInsets.bottom, 12) - 150 : frameTop + frameHeight - 12,
-                       alignment: .bottom)
-            }
-            .ignoresSafeArea()
-        }
+        GeometryReader { geo in screen(geo) }
         .statusBarHidden(true)
         .background(Color.black.ignoresSafeArea())
         .overlay(alignment: .top) {
@@ -99,6 +52,60 @@ struct CameraView: View {
         .onReceive(NotificationCenter.default.publisher(for: .crispyShutterFired)) { _ in
             blink = true
             withAnimation(.easeOut(duration: 0.22)) { blink = false }
+        }
+    }
+
+    private func screen(_ geo: GeometryProxy) -> some View {
+        let width: CGFloat = geo.size.width
+        let topInset: CGFloat = geo.safeAreaInsets.top
+        let bottomInset: CGFloat = max(geo.safeAreaInsets.bottom, 12)
+        // Photo: a 3:4 frame right under the top bar, edge to edge. Video: 9:16 from the top.
+        let frameTop: CGFloat = isVideo ? topInset : topInset + 48
+        let frameHeight: CGFloat = width * (isVideo ? 16.0 / 9.0 : 4.0 / 3.0)
+        let fullHeight: CGFloat = geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom
+        let lensBottom: CGFloat = isVideo ? fullHeight - bottomInset - 150 : frameTop + frameHeight - 12
+        return ZStack(alignment: .top) {
+            Color.black
+            viewfinder
+                .frame(width: width, height: frameHeight)
+                .offset(y: frameTop)
+            VStack(spacing: 0) {
+                topBar
+                    .frame(height: 48)
+                    .padding(.top, topInset)
+                    .background(isVideo ? AnyShapeStyle(LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom))
+                                        : AnyShapeStyle(Color.black))
+                Spacer(minLength: 0)
+                bottomControls
+                    .padding(.top, 12)
+                    .padding(.bottom, bottomInset)
+                    .frame(maxWidth: .infinity)
+                    .background(isVideo ? Color.black.opacity(0.35) : Color.clear)
+            }
+            .frame(height: fullHeight)
+            // Lenses float on the bottom edge of the picture; pro controls sit just above them.
+            VStack(spacing: 10) {
+                if pro { ProControlsBar(camera: camera, selection: $control).transition(.move(edge: .bottom).combined(with: .opacity)) }
+                lensBar
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: lensBottom, alignment: .bottom)
+        }
+        .ignoresSafeArea()
+    }
+
+    private var bottomControls: some View {
+        VStack(spacing: 14) {
+            ModeSwitch(selected: isVideo ? .video : .photo) { tab in
+                switch tab {
+                case .scan: onScan()
+                case .photo: camera.setMode(.photo)
+                case .video:
+                    camera.setMode(.video)
+                    if settings.recordAudio { camera.requestMicrophoneIfNeeded() }
+                }
+            }
+            shutterRow
         }
     }
 
