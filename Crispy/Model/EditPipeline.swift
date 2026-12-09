@@ -11,7 +11,8 @@ enum EditPipeline {
 
     /// Rotation, crop, grounding and scale. Safe to run off the main thread.
     static func shaped(_ base: CrispyModel, edits: ScanEdits) -> Shaped {
-        let result = MeshOps.frame(for: base, yawDegrees: edits.yawDegrees, crop: edits.crop, scale: edits.scale)
+        let result = MeshOps.frame(for: base, rotation: edits.rotation, stretch: edits.stretch, crop: edits.crop,
+                                   scale: edits.scale)
         return Shaped(frame: result.frame, parts: result.parts)
     }
 

@@ -73,6 +73,8 @@ final class ScanStore: ObservableObject {
     func checkpointFolder(for scan: Scan) -> URL { folder(for: scan).appendingPathComponent("Checkpoint", isDirectory: true) }
     func modelURL(for scan: Scan) -> URL { folder(for: scan).appendingPathComponent("model.usdz") }
     func thumbnailURL(for scan: Scan) -> URL { folder(for: scan).appendingPathComponent("thumbnail.jpg") }
+    /// Geometry after sculpting and cleanup, in the grounded scan's frame.
+    func editedMeshURL(for scan: Scan) -> URL { folder(for: scan).appendingPathComponent("edited.mesh") }
 
     func newScan(mode: CaptureMode) -> Scan {
         let count = scans.filter { $0.mode == mode && !$0.isSample }.count + 1
@@ -116,9 +118,26 @@ final class ScanStore: ObservableObject {
         UIImage(contentsOfFile: thumbnailURL(for: scan).path)
     }
 
-    /// The scan's model before edits, grounded and centered.
+    /// The scan's model before style edits, grounded and centered, with any geometry edits applied.
     func baseModel(for scan: Scan) throws -> CrispyModel {
-        if scan.isSample { return SampleModels.coupe() }
-        return MeshOps.grounded(try MeshImporter.load(usdz: modelURL(for: scan)))
+        try Self.loadBase(isSample: scan.isSample, modelURL: modelURL(for: scan),
+                          editedURL: scan.edits.geometryRevision > 0 ? editedMeshURL(for: scan) : nil)
+    }
+
+    nonisolated static func loadBase(isSample: Bool, modelURL: URL, editedURL: URL?) throws -> CrispyModel {
+        let original = isSample ? SampleModels.coupe() : MeshOps.grounded(try MeshImporter.load(usdz: modelURL))
+        if let editedURL, let data = try? Data(contentsOf: editedURL),
+           let edited = try? MeshFile.model(from: data, original: original) {
+            return edited
+        }
+        return original
+    }
+
+    nonisolated static func saveEdited(_ model: CrispyModel?, to url: URL) {
+        guard let model else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        try? MeshFile.data(for: model).write(to: url, options: .atomic)
     }
 }

@@ -8,12 +8,27 @@ struct EditFrame: Equatable {
     var rotation: simd_quatf
     var offset: SIMD3<Float>
     var scale: Float
+    /// Per axis stretch after rotation, about the ground center.
+    var stretch = SIMD3<Float>(1, 1, 1)
 
     static let identity = EditFrame(rotation: simd_quatf(angle: 0, axis: SIMD3(0, 1, 0)), offset: .zero, scale: 1)
 
-    func apply(_ p: SIMD3<Float>) -> SIMD3<Float> { scale * (rotation.act(p) + offset) }
-    func applyNormal(_ n: SIMD3<Float>) -> SIMD3<Float> { rotation.act(n) }
-    func invert(_ q: SIMD3<Float>) -> SIMD3<Float> { rotation.inverse.act(q / scale - offset) }
+    private var axisScale: SIMD3<Float> { scale * stretch }
+
+    func apply(_ p: SIMD3<Float>) -> SIMD3<Float> { axisScale * (rotation.act(p) + offset) }
+    func applyNormal(_ n: SIMD3<Float>) -> SIMD3<Float> {
+        let v = rotation.act(n) / stretch
+        return simd_length(v) > 1e-12 ? simd_normalize(v) : n
+    }
+    func invert(_ q: SIMD3<Float>) -> SIMD3<Float> { rotation.inverse.act(q / axisScale - offset) }
+    /// A direction or movement in the edited frame, taken back to the scan's frame.
+    func invertVector(_ v: SIMD3<Float>) -> SIMD3<Float> { rotation.inverse.act(v / axisScale) }
+    func invertNormal(_ n: SIMD3<Float>) -> SIMD3<Float> {
+        let v = rotation.inverse.act(n * stretch)
+        return simd_length(v) > 1e-12 ? simd_normalize(v) : n
+    }
+    /// How much a length on the scan grows in the edited frame, on average.
+    var meanScale: Float { scale * (stretch.x + stretch.y + stretch.z) / 3 }
 }
 
 enum MeshOps {
@@ -74,7 +89,11 @@ enum MeshOps {
     /// Edit frame and crop result for a scan. The crop box is given as fractions of the rotated scan's bounds.
     static func frame(for base: CrispyModel, yawDegrees: Float, crop: CropBox, scale: Float)
         -> (frame: EditFrame, parts: [MeshPart]) {
-        let rotation = rotationY(degrees: yawDegrees)
+        frame(for: base, rotation: rotationY(degrees: yawDegrees), stretch: SIMD3(1, 1, 1), crop: crop, scale: scale)
+    }
+
+    static func frame(for base: CrispyModel, rotation: simd_quatf, stretch: SIMD3<Float>, crop: CropBox, scale: Float)
+        -> (frame: EditFrame, parts: [MeshPart]) {
         let rotatedFrame = EditFrame(rotation: rotation, offset: .zero, scale: 1)
         var rotatedParts = base.parts.map { transformed($0, by: rotatedFrame) }
         let rb = CrispyModel(parts: rotatedParts).bounds
@@ -84,10 +103,18 @@ enum MeshOps {
         }
         let cb = CrispyModel(parts: rotatedParts).bounds
         let offset = SIMD3<Float>(-cb.center.x, -cb.min.y, -cb.center.z)
-        let frame = EditFrame(rotation: rotation, offset: offset, scale: scale)
+        let frame = EditFrame(rotation: rotation, offset: offset, scale: scale, stretch: stretch)
+        let axisScale = scale * stretch
+        let stretched = stretch != SIMD3(1, 1, 1)
         let finalParts = rotatedParts.map { part -> MeshPart in
             var p = part
-            p.positions = part.positions.map { scale * ($0 + offset) }
+            p.positions = part.positions.map { axisScale * ($0 + offset) }
+            if stretched, part.hasNormals {
+                p.normals = part.normals.map { n in
+                    let v = n / stretch
+                    return simd_length(v) > 1e-12 ? simd_normalize(v) : n
+                }
+            }
             return p
         }
         return (frame, finalParts)
