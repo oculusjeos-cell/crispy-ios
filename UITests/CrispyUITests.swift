@@ -24,13 +24,19 @@ final class CrispyUITests: XCTestCase {
         app.buttons["pro.shutter"].tap()
         XCTAssertTrue(app.otherElements["ruler"].waitForExistence(timeout: 5) || app.descendants(matching: .any)["ruler"].exists)
 
+        // Smart badge toggles Smart scenes off and back on.
+        let smart = app.buttons["smartBadge"]
+        XCTAssertTrue(smart.waitForExistence(timeout: 5))
+        smart.tap()
+        smart.tap()
+
         // Timer cycles 3 s, 10 s, off.
         let timer = app.buttons["timer"]
         XCTAssertTrue(timer.exists)
         timer.tap(); timer.tap(); timer.tap()
 
         app.buttons["cameraSettings"].tap()
-        XCTAssertTrue(app.switches["Keep a RAW copy"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.switches["Smart scenes"].waitForExistence(timeout: 5))
         let restore = app.buttons["restoreBest"]
         var swipes = 0
         while !(restore.exists && restore.isHittable) && swipes < 8 {

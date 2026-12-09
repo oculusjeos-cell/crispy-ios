@@ -180,6 +180,15 @@ struct CameraView: View {
             .padding(10)
             .allowsHitTesting(false)
             statusBadge
+            if !isVideo && settings.format == .crispy {
+                SmartBadge(scene: camera.scene, on: settings.smart) {
+                    camera.settings.smart.toggle()
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    camera.toast = camera.settings.smart ? "Smart scenes on" : "Smart scenes off: natural look"
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .padding(12)
+            }
             if showZoom {
                 Text(zoomText)
                     .font(Theme.number(22))
@@ -850,5 +859,34 @@ struct HistogramView: View {
         }
         .padding(6)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black.opacity(0.4)))
+    }
+}
+
+/// Shows the scene Smart mode picked. Tap to turn Smart off for a plain natural develop.
+struct SmartBadge: View {
+    var scene: SmartScene
+    var on: Bool
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: on ? scene.symbol : "circle.slash")
+                    .font(.system(size: 12, weight: .bold))
+                    .contentTransition(.symbolEffect(.replace))
+                Text(on ? scene.title.uppercased() : "NATURAL")
+                    .font(Theme.caps(11))
+                    .tracking(1)
+                    .contentTransition(.interpolate)
+            }
+            .foregroundStyle(on && scene != .general ? Theme.accent : .white)
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .glassCapsule()
+            .animation(.spring(response: 0.35, dampingFraction: 0.8), value: scene)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("smartBadge")
+        .accessibilityLabel(on ? "Smart scene: \(scene.title)" : "Smart scenes off")
     }
 }
