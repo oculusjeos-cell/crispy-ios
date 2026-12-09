@@ -177,7 +177,8 @@ final class LidarScanModel: NSObject, ObservableObject, ARSessionDelegate {
 
     /// Tap on the object: find it in the LiDAR mesh and box it.
     func select(at location: CGPoint) {
-        guard phase == .aim || phase == .boxed else { return }
+        // Only while aiming: a stray tap later must never move the box.
+        guard phase == .aim else { return }
         let points = meshPoints()
         var hit: SIMD3<Float>?
         if let ray = arView.ray(through: location) {
@@ -196,7 +197,8 @@ final class LidarScanModel: NSObject, ObservableObject, ARSessionDelegate {
         groundY = planeHeight(below: hit) ?? BoxFitter.groundHeight(points: points, near: hit, radius: reach)
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-            box = BoxFitter.fit(points: points, hit: hit, groundY: groundY, mode: scan.mode)
+            box = BoxFitter.fit(points: points, hit: hit, groundY: groundY, mode: scan.mode,
+                                viewer: arView.cameraTransform.translation)
             phase = .boxed
         }
     }
@@ -225,9 +227,44 @@ final class LidarScanModel: NSObject, ObservableObject, ARSessionDelegate {
     func startCapture() {
         guard box != nil else { return }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        ring.reset()
-        lapIndex = 0
+        if photos == 0 {
+            ring.reset()
+            lapIndex = 0
+        }
         withAnimation { phase = .capturing }
+    }
+
+    /// Back to the box mid-scan; photos taken so far are kept.
+    func adjustBox() {
+        guard phase == .capturing else { return }
+        withAnimation { phase = .boxed }
+    }
+
+    /// Whether a screen point is on the box (with some slack), so drags only start on it.
+    func boxContains(screen point: CGPoint, slack: CGFloat = 50) -> Bool {
+        guard let box else { return false }
+        let projected = box.corners.compactMap { arView.project($0) }.map { SIMD2(Float($0.x), Float($0.y)) }
+        guard projected.count == 8 else { return false }
+        let hull = ConvexHull.of(projected)
+        guard hull.count >= 3 else { return false }
+        var center = SIMD2<Float>(0, 0)
+        for p in hull { center += p }
+        center /= Float(hull.count)
+        let q = SIMD2(Float(point.x), Float(point.y))
+        // Grow the outline by the slack, then test the point.
+        let grown = hull.map { p -> SIMD2<Float> in
+            let d = p - center
+            let length = simd_length(d)
+            return length > 0 ? p + d / length * Float(slack) : p
+        }
+        var inside = false
+        var j = grown.count - 1
+        for i in grown.indices {
+            let a = grown[i], b = grown[j]
+            if (a.y > q.y) != (b.y > q.y), q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x { inside.toggle() }
+            j = i
+        }
+        return inside
     }
 
     private func capture(_ frame: ARFrame, position: SIMD3<Float>, forward: SIMD3<Float>) {
@@ -490,6 +527,7 @@ struct LidarScanView: View {
 
     @State private var dragStart: (box: ScanBox, grab: SIMD3<Float>)?
     @State private var pinchStart: ScanBox?
+    @State private var dragRejected = false
 
     init(scan: Scan, store: ScanStore, onCaptured: @escaping (Int) -> Void, onCancel: @escaping () -> Void,
          onDetailed: (() -> Void)?) {
@@ -546,32 +584,43 @@ struct LidarScanView: View {
             .gesture(moveGesture)
             .simultaneousGesture(MagnifyGesture().simultaneously(with: RotateGesture()).onChanged { value in
                 guard model.phase == .boxed, let current = model.box else { return }
+                dragStart = nil
                 let start = pinchStart ?? current
                 if pinchStart == nil { pinchStart = current }
                 var box = start
-                if let scale = value.first?.magnification { box.size = start.size * Float(scale) }
-                if let angle = value.second?.rotation { box.yaw = start.yaw - Float(angle.radians) }
+                // Small dead zones so resting fingers don't nudge the box.
+                if let scale = value.first?.magnification, abs(scale - 1) > 0.05 {
+                    let eased = scale > 1 ? scale - 0.05 : scale + 0.05
+                    box.size = start.size * Float(eased)
+                }
+                if let angle = value.second?.rotation.radians, abs(angle) > 0.12 {
+                    box.yaw = start.yaw - Float(angle > 0 ? angle - 0.12 : angle + 0.12)
+                }
                 box.clampSize(for: model.scan.mode)
                 model.box = box
             }.onEnded { _ in pinchStart = nil })
     }
 
     private var moveGesture: some Gesture {
-        DragGesture(minimumDistance: 10, coordinateSpace: .local)
+        DragGesture(minimumDistance: 14, coordinateSpace: .local)
             .onChanged { value in
-                guard model.phase == .boxed, let box = model.box,
-                      let point = model.groundPoint(at: value.location) else { return }
+                guard model.phase == .boxed, pinchStart == nil, let box = model.box else { return }
                 if dragStart == nil {
-                    guard let grab = model.groundPoint(at: value.startLocation) else { return }
+                    // Only drags that start on the box move it.
+                    guard !dragRejected, model.boxContains(screen: value.startLocation),
+                          let grab = model.groundPoint(at: value.startLocation) else { dragRejected = true; return }
                     dragStart = (box, grab)
                 }
-                guard let start = dragStart else { return }
+                guard let start = dragStart, let point = model.groundPoint(at: value.location) else { return }
                 var moved = start.box
-                let delta = point - start.grab
+                var delta = point - start.grab
+                // Far away the ground is foreshortened; cap each drag so the box can't fly off.
+                let limit: Float = model.scan.mode == .car ? 4 : 1
+                if simd_length(delta) > limit { delta = simd_normalize(delta) * limit }
                 moved.center = start.box.center + SIMD3(delta.x, 0, delta.z)
                 model.box = moved
             }
-            .onEnded { _ in dragStart = nil }
+            .onEnded { _ in dragStart = nil; dragRejected = false }
     }
 
     // MARK: Chrome
@@ -666,7 +715,7 @@ struct LidarScanView: View {
     private var boxPanel: some View {
         panel {
             Text("Box it in").font(.system(size: 19, weight: .bold, design: .rounded))
-            Text("Drag to move, pinch to resize, twist to turn. Tap somewhere else to pick again.")
+            Text("Drag the box to move it, pinch to resize, twist to turn. Or use the sliders.")
                 .font(.system(size: 14, design: .rounded)).foregroundStyle(.white.opacity(0.75))
                 .multilineTextAlignment(.center)
             if model.box != nil {
@@ -674,15 +723,35 @@ struct LidarScanView: View {
                     sizeSlider("Width", axis: 0)
                     sizeSlider("Depth", axis: 2)
                     sizeSlider("Height", axis: 1)
+                    turnSlider
                 }
             }
             HStack(spacing: 10) {
                 Button("Pick again") { model.repick() }
                     .buttonStyle(.glass).frame(maxWidth: .infinity)
                     .accessibilityIdentifier("scan.repick")
-                primaryButton("Start scan") { model.startCapture() }
+                primaryButton(model.photos > 0 ? "Keep scanning" : "Start scan") { model.startCapture() }
                     .accessibilityIdentifier("scan.start")
             }
+        }
+    }
+
+    private var turnSlider: some View {
+        let binding = Binding<Float>(
+            get: {
+                let degrees = (model.box?.yaw ?? 0) * 180 / .pi
+                return (degrees.truncatingRemainder(dividingBy: 180) + 180).truncatingRemainder(dividingBy: 180)
+            },
+            set: { value in
+                guard var box = model.box else { return }
+                box.yaw = value * .pi / 180
+                model.box = box
+            })
+        return HStack(spacing: 10) {
+            Text("Turn").font(.system(size: 13, weight: .semibold, design: .rounded)).frame(width: 52, alignment: .leading)
+            Slider(value: binding, in: 0...179)
+            Text("\(Int(binding.wrappedValue))°").font(.system(size: 13, weight: .semibold, design: .rounded))
+                .monospacedDigit().frame(width: 56, alignment: .trailing)
         }
     }
 
@@ -730,6 +799,10 @@ struct LidarScanView: View {
                 .buttonStyle(.glassProminent).tint(Theme.accent)
                 .disabled(!model.canFinish)
                 .padding(.top, 2)
+                Button("Fix the box") { model.adjustBox() }
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .accessibilityIdentifier("scan.fixBox")
             }
             Spacer(minLength: 0)
         }

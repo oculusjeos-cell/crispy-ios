@@ -284,4 +284,29 @@ final class ScanTests: XCTestCase {
         }
         return result
     }
+
+    func testCarBoxGrowsAwayFromPhoneAndTrimsAroundTap() {
+        // LiDAR saw one side of a car: a 4.4 m by 1.4 m wall of points at z = 0.
+        var side: [SIMD3<Float>] = []
+        var x: Float = -2.2
+        while x <= 2.2 {
+            var y: Float = 0.1
+            while y <= 1.4 { side.append(SIMD3(x, y, 0)); y += 0.05 }
+            x += 0.05
+        }
+        let box = BoxFitter.fit(points: floor(radius: 4, step: 0.1) + side, hit: SIMD3(0, 0.8, 0), groundY: 0,
+                                mode: .car, viewer: SIMD3(0, 1.4, 3))
+        let footprint = [box.size.x, box.size.z].sorted()
+        XCTAssertGreaterThanOrEqual(footprint[0], 1.6 - 1e-4)
+        XCTAssertGreaterThanOrEqual(footprint[1], 4.4)
+        XCTAssertLessThan(box.center.z, -0.5, "grows away from the phone")
+        XCTAssertTrue(box.contains(SIMD3(0, 0.8, 0)))
+
+        // Two cars parked nose to tail read as one 9 m blob; the box trims to one car around the tap.
+        let wide = ScanBox(center: .zero, size: SIMD3(9, 1.4, 1.8))
+        let trimmed = BoxFitter.carShaped(wide, hit: SIMD3(3, 0.8, 0), viewer: SIMD3(0, 1.4, 4))
+        XCTAssertEqual(trimmed.size.x, 5.8, accuracy: 1e-4)
+        XCTAssertTrue(trimmed.contains(SIMD3(3, 0.8, 0)))
+        XCTAssertFalse(trimmed.contains(SIMD3(-3.5, 0.8, 0)))
+    }
 }

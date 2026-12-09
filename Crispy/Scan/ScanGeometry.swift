@@ -70,6 +70,33 @@ enum BoxFitter {
             : Limits(cell: 0.02, reach: 1.2, maxSize: 1.6, seedRadius: 0.25, padding: 0.025, fallback: SIMD3(0.3, 0.3, 0.3))
     }
 
+    /// Cars are about 3.6 to 5.5 m long, 1.6 to 2.2 m wide and 1.2 to 2.2 m tall. LiDAR often sees one side only,
+    /// so grow a thin fit away from the phone, and trim an oversized one (a wall or a second car) around the tap.
+    static func carShaped(_ fitted: ScanBox, hit: SIMD3<Float>, viewer: SIMD3<Float>?) -> ScanBox {
+        var box = fitted
+        let longIsX = box.size.x >= box.size.z
+        let minimum = longIsX ? SIMD2<Float>(3.6, 1.6) : SIMD2<Float>(1.6, 3.6)
+        let maximum = longIsX ? SIMD2<Float>(5.8, 2.4) : SIMD2<Float>(2.4, 5.8)
+        let target = simd_clamp(SIMD2(box.size.x, box.size.z), minimum, maximum)
+        let eye = viewer.map(box.local)
+        let tap = box.local(hit)
+        func place(_ size: Float, _ goal: Float, _ eyeAxis: Float?, _ tapAxis: Float) -> Float {
+            if goal > size {
+                // Grow away from the phone.
+                guard let eyeAxis else { return 0 }
+                return eyeAxis > 0 ? -(goal - size) / 2 : (goal - size) / 2
+            }
+            // Shrink around the tap, staying inside the old box.
+            let room = (size - goal) / 2
+            return min(room, max(-room, tapAxis))
+        }
+        let shift = SIMD3<Float>(place(box.size.x, target.x, eye?.x, tap.x), 0,
+                                 place(box.size.z, target.y, eye?.z, tap.z))
+        box.center = box.world(shift)
+        box.size = SIMD3(target.x, min(2.4, max(box.size.y, 1.2)), target.y)
+        return box
+    }
+
     /// The mesh point the ray through the tap hits first, if one is close to the ray.
     static func pick(points: [SIMD3<Float>], origin: SIMD3<Float>, direction: SIMD3<Float>) -> SIMD3<Float>? {
         let d = simd_normalize(direction)
@@ -97,7 +124,9 @@ enum BoxFitter {
         return ys[min(ys.count - 1, ys.count / 20)]
     }
 
-    static func fit(points: [SIMD3<Float>], hit: SIMD3<Float>, groundY: Float, mode: CaptureMode) -> ScanBox {
+    /// `viewer` is where the phone is; for cars the box grows away from it to cover the side you can't see yet.
+    static func fit(points: [SIMD3<Float>], hit: SIMD3<Float>, groundY: Float, mode: CaptureMode,
+                    viewer: SIMD3<Float>? = nil) -> ScanBox {
         let lim = limits(for: mode)
         let floorCut = groundY + max(0.012, lim.cell * 0.6)
         let fallback = ScanBox(center: SIMD3(hit.x, groundY, hit.z), size: lim.fallback)
@@ -118,7 +147,9 @@ enum BoxFitter {
         let seed = cells.keys.min { gap($0, hitKey) < gap($1, hitKey) }!
         guard Float(gap(seed, hitKey)) * lim.cell <= lim.seedRadius else { return fallback }
 
-        // Grow over touching cells, bridging one empty cell so thin parts stay connected.
+        // Grow over touching cells. Objects bridge one empty cell so thin parts stay connected; cars don't,
+        // so a wall or the next car doesn't get swallowed.
+        let bridge = mode == .car ? 1 : 2
         let span = Int32((lim.maxSize / lim.cell).rounded(.up))
         var visited: Set<SIMD2<Int32>> = [seed]
         var queue = [seed]
@@ -126,8 +157,8 @@ enum BoxFitter {
         while head < queue.count {
             let c = queue[head]
             head += 1
-            for dx in -2...2 {
-                for dz in -2...2 {
+            for dx in -bridge...bridge {
+                for dz in -bridge...bridge {
                     let n = SIMD2(c.x + Int32(dx), c.y + Int32(dz))
                     guard !visited.contains(n), cells[n] != nil, gap(n, seed) <= span else { continue }
                     visited.insert(n)
@@ -161,6 +192,7 @@ enum BoxFitter {
         box.center = box.world(mid)
         box.center.y = groundY
         box.size = SIMD3(hi.x - lo.x + 2 * lim.padding, hi.y + lim.padding, hi.z - lo.z + 2 * lim.padding)
+        if mode == .car { box = carShaped(box, hit: hit, viewer: viewer) }
         box.clampSize(for: mode)
         return box
     }
