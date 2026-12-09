@@ -155,6 +155,12 @@ struct CameraSettings: Codable, Equatable {
     var format: PhotoFormat = .crispy
     /// Smart mode: detect the scene (sky, golden hour, night, low light) and develop for it.
     var smart = true
+    /// Enhanced looks lean in (richer skies, more pop); Natural keeps them subtle.
+    var enhanced = true
+    /// How strongly the scene look is applied, 0...1.
+    var strength = 0.8
+    /// Show the final look live in the viewfinder.
+    var liveLook = true
     var keepRAW = false
     /// Megapixels to capture at. 0 means the largest the lens can do.
     var megapixels = 0
@@ -178,6 +184,9 @@ struct CameraSettings: Codable, Equatable {
     var mirrorFront = true
 
     static let best = CameraSettings()
+
+    /// Strength the scene look is applied at, after the Natural or Enhanced choice.
+    var lookIntensity: Float { Float(strength) * (enhanced ? 1 : 0.55) }
     static let timers = [0, 3, 10]
     static let frameRates = [24, 25, 30, 60, 120, 240]
 
@@ -189,6 +198,9 @@ struct CameraSettings: Codable, Equatable {
         let d = CameraSettings()
         format = (try? c.decode(PhotoFormat.self, forKey: .format)) ?? d.format
         smart = (try? c.decode(Bool.self, forKey: .smart)) ?? d.smart
+        enhanced = (try? c.decode(Bool.self, forKey: .enhanced)) ?? d.enhanced
+        strength = min(max((try? c.decode(Double.self, forKey: .strength)) ?? d.strength, 0), 1)
+        liveLook = (try? c.decode(Bool.self, forKey: .liveLook)) ?? d.liveLook
         keepRAW = (try? c.decode(Bool.self, forKey: .keepRAW)) ?? d.keepRAW
         megapixels = (try? c.decode(Int.self, forKey: .megapixels)) ?? d.megapixels
         processing = (try? c.decode(Processing.self, forKey: .processing)) ?? d.processing

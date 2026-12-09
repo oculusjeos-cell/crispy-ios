@@ -24,11 +24,16 @@ final class CrispyUITests: XCTestCase {
         app.buttons["pro.shutter"].tap()
         XCTAssertTrue(app.otherElements["ruler"].waitForExistence(timeout: 5) || app.descendants(matching: .any)["ruler"].exists)
 
-        // Smart badge toggles Smart scenes off and back on.
+        // Smart badge opens the look panel: Natural or Enhanced and strength.
         let smart = app.buttons["smartBadge"]
         XCTAssertTrue(smart.waitForExistence(timeout: 5))
         smart.tap()
-        smart.tap()
+        XCTAssertTrue(app.sliders["lookStrength"].waitForExistence(timeout: 5))
+        app.buttons["Natural"].tap()
+        app.buttons["Enhanced"].tap()
+        let dismiss = app.otherElements["PopoverDismissRegion"]
+        if dismiss.exists { dismiss.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)).tap() }
+        XCTAssertTrue(app.sliders["lookStrength"].waitForNonExistence(timeout: 5))
 
         // Timer cycles 3 s, 10 s, off.
         let timer = app.buttons["timer"]

@@ -50,6 +50,7 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
             zebrasOn = settings.zebras
             smartOn = settings.smart
             if !settings.smart { scene = .general }
+            updateLive()
             if settings != oldValue { settingsChanged(from: oldValue) }
         }
     }
@@ -95,8 +96,17 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
 
     /// The view asks for focus peaking only while it helps (manual focus).
     var wantsPeaking = false
+    /// Viewfinder layer that shows the final look live.
+    weak var liveView: LiveLookView?
+    private var liveActive = false
+    private var liveIntensity: Float = 0.8
+    private var liveEnhanced = true
+    private var liveScene: SmartScene = .general
+
     /// What Smart mode sees right now (steady, without flicker).
-    @Published private(set) var scene: SmartScene = .general
+    @Published private(set) var scene: SmartScene = .general {
+        didSet { liveScene = scene }
+    }
     private var stabilizer = SceneStabilizer()
     private var smartOn = true
     private var labelScores: (sky: Double, sunset: Double, night: Double) = (0, 0, 0)
@@ -118,7 +128,7 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
     private var subjectObserver: NSObjectProtocol?
     private var configured = false
     private var frameCounter = 0
-    private var pending: [Int64: (PhotoFormat, Look, Bool, SmartScene)] = [:]
+    private var pending: [Int64: (PhotoFormat, Look, Bool, SmartScene, Float, Bool)] = [:]
     private let pendingLock = NSLock()
     private var nightJobs: [Int64: NightJob] = [:]
 
@@ -126,14 +136,18 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
     final class NightJob {
         let look: Look
         let keepRAW: Bool
+        let intensity: Float
+        let enhanced: Bool
         let count: Int
         let settings: CameraSettings
         var captured = 0
         var frames: [Data] = []
         var finished = 0
-        init(look: Look, keepRAW: Bool, count: Int, settings: CameraSettings) {
+        init(look: Look, keepRAW: Bool, intensity: Float, enhanced: Bool, count: Int, settings: CameraSettings) {
             self.look = look
             self.keepRAW = keepRAW
+            self.intensity = intensity
+            self.enhanced = enhanced
             self.count = count
             self.settings = settings
         }
@@ -146,6 +160,7 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
         super.init()
         zebrasOn = settings.zebras
         smartOn = settings.smart
+        updateLive()
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
     }
 
@@ -255,9 +270,19 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
         }
     }
 
+    /// Caches what the video queue needs to draw the live look. Main thread.
+    private func updateLive() {
+        let active = settings.liveLook && settings.smart && mode == .photo && settings.format == .crispy
+        liveIntensity = settings.lookIntensity
+        liveEnhanced = settings.enhanced
+        if liveActive && !active { liveView?.clear() }
+        liveActive = active
+    }
+
     func setMode(_ newMode: CameraMode) {
         guard newMode != mode, !isRecording else { return }
         mode = newMode
+        updateLive()
         sessionQueue.async { self.applyMode() }
     }
 
@@ -755,6 +780,7 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
         isCapturing = true
         let look = self.look, settings = self.settings
         let scene = settings.smart && !manualExposure && !manualWhiteBalance ? self.scene : .general
+        let intensity = settings.smart ? settings.lookIntensity : 0, enhanced = settings.enhanced
         let angle = Self.captureAngle(for: UIDevice.current.orientation)
         if scene == .night && settings.format == .crispy {
             captureNight(look: look, settings: settings, angle: angle)
@@ -766,7 +792,7 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
                 connection.videoRotationAngle = angle
             }
             self.pendingLock.lock()
-            self.pending[photoSettings.uniqueID] = (settings.format, look, settings.keepRAW, scene)
+            self.pending[photoSettings.uniqueID] = (settings.format, look, settings.keepRAW, scene, intensity, enhanced)
             self.pendingLock.unlock()
             self.photoOutput.capturePhoto(with: photoSettings, delegate: self)
         }
@@ -779,7 +805,7 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
             var frameSettings = settings
             frameSettings.format = hasBayer ? .bayerRAW : .crispy
             frameSettings.flash = .off
-            let job = NightJob(look: look, keepRAW: settings.keepRAW,
+            let job = NightJob(look: look, keepRAW: settings.keepRAW, intensity: settings.lookIntensity, enhanced: settings.enhanced,
                                count: NightStacker.frameCount(sensorRAW: hasBayer), settings: frameSettings)
             if let connection = self.photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(angle) {
                 connection.videoRotationAngle = angle
@@ -974,7 +1000,7 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
         developQueue.async {
             defer { DispatchQueue.main.async { self.developing = max(0, self.developing - 1) } }
             do {
-                let heic = try autoreleasepool { try NightStacker.develop(frames, look: job.look) }
+                let heic = try autoreleasepool { try NightStacker.develop(frames, look: job.look, intensity: job.intensity, enhanced: job.enhanced) }
                 if let thumb = RawDeveloper.thumbnail(heic, fast: true) {
                     DispatchQueue.main.async { self.lastThumbnail = UIImage(cgImage: thumb) }
                 }
@@ -997,7 +1023,8 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
             receiveNightFrame(night, data: error == nil ? photo.fileDataRepresentation() : nil)
             return
         }
-        let (format, look, keepRAW, scene) = job ?? (PhotoFormat.crispy, Look.natural, false, SmartScene.general)
+        let (format, look, keepRAW, scene, intensity, enhanced) = job
+            ?? (PhotoFormat.crispy, Look.natural, false, SmartScene.general, Float(1), true)
         guard error == nil, let data = photo.fileDataRepresentation() else {
             finishCapture(thumbnail: nil, message: "That shot didn't come through. Try again.")
             return
@@ -1017,7 +1044,7 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
                     }
                     return
                 }
-                let processed = try autoreleasepool { try isRaw ? RawDeveloper.develop(data, look: look, scene: scene) : data }
+                let processed = try autoreleasepool { try isRaw ? RawDeveloper.develop(data, look: look, scene: scene, intensity: intensity, enhanced: enhanced) : data }
                 if isRaw, let developed = RawDeveloper.thumbnail(processed, fast: true) {
                     DispatchQueue.main.async { self.lastThumbnail = UIImage(cgImage: developed) }
                 }
@@ -1078,6 +1105,10 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
             DispatchQueue.main.async { if image != nil || self.overlay != nil { self.overlay = image } }
         }
         if smartOn, frameCounter % 12 == 0 { detectScene(pixelBuffer) }
+        if liveActive, let live = liveView {
+            let frame = CIImage(cvPixelBuffer: pixelBuffer)
+            live.display(SceneLook.preview(liveScene, to: frame, intensity: liveIntensity, enhanced: liveEnhanced))
+        }
     }
 
     /// Smart mode: reads light level, sky color and Vision labels about three times a second.

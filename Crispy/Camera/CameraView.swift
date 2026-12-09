@@ -19,6 +19,7 @@ struct CameraView: View {
     @State private var countdownTask: Task<Void, Never>?
     @State private var blink = false
     @State private var showSettings = false
+    @State private var showLookPanel = false
 
     private var settings: CameraSettings { camera.settings }
     private var isVideo: Bool { camera.mode == .video }
@@ -143,6 +144,7 @@ struct CameraView: View {
         ZStack {
             if camera.isAvailable {
                 CameraPreview(session: camera.session, gestures: gestures)
+                LiveLookLayer(camera: camera).allowsHitTesting(false)
             } else {
                 CameraPlaceholder(authorization: camera.authorization)
             }
@@ -181,10 +183,12 @@ struct CameraView: View {
             .allowsHitTesting(false)
             statusBadge
             if !isVideo && settings.format == .crispy {
-                SmartBadge(scene: camera.scene, on: settings.smart) {
-                    camera.settings.smart.toggle()
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    camera.toast = camera.settings.smart ? "Smart scenes on" : "Smart scenes off: natural look"
+                SmartBadge(scene: camera.scene, on: settings.smart, enhanced: settings.enhanced) {
+                    showLookPanel = true
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
+                .popover(isPresented: $showLookPanel, arrowEdge: .bottom) {
+                    LookPanel(camera: camera).presentationCompactAdaptation(.popover)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 .padding(12)
@@ -873,6 +877,7 @@ struct HistogramView: View {
 struct SmartBadge: View {
     var scene: SmartScene
     var on: Bool
+    var enhanced = true
     var action: () -> Void
 
     var body: some View {
@@ -881,7 +886,7 @@ struct SmartBadge: View {
                 Image(systemName: on ? scene.symbol : "circle.slash")
                     .font(.system(size: 12, weight: .bold))
                     .contentTransition(.symbolEffect(.replace))
-                Text(on ? scene.title.uppercased() : "NATURAL")
+                Text(on ? scene.title.uppercased() : "SMART OFF")
                     .font(Theme.caps(11))
                     .tracking(1)
                     .contentTransition(.interpolate)
@@ -924,5 +929,45 @@ struct NightHoldView: View {
         .padding(18)
         .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.black.opacity(0.45)))
         .accessibilityIdentifier("nightHold")
+    }
+}
+
+/// Smart look controls: on or off, Natural or Enhanced, and strength.
+struct LookPanel: View {
+    @ObservedObject var camera: CameraController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Toggle(isOn: $camera.settings.smart) {
+                Label("Smart scenes", systemImage: "sparkles").font(.system(size: 15, weight: .semibold, design: .rounded))
+            }
+            .accessibilityIdentifier("lookSmart")
+            Picker("Style", selection: $camera.settings.enhanced) {
+                Text("Natural").tag(false)
+                Text("Enhanced").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .disabled(!camera.settings.smart)
+            .accessibilityIdentifier("lookStyle")
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    CapsLabel("Strength")
+                    Spacer()
+                    Text("\(Int((camera.settings.strength * 100).rounded()))%")
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.accent)
+                }
+                Slider(value: $camera.settings.strength, in: 0...1)
+                    .accessibilityIdentifier("lookStrength")
+            }
+            .disabled(!camera.settings.smart)
+            Toggle("Show look live", isOn: $camera.settings.liveLook)
+                .font(.system(size: 14, weight: .medium, design: .rounded))
+                .disabled(!camera.settings.smart)
+        }
+        .tint(Theme.accent)
+        .padding(18)
+        .frame(width: 290)
     }
 }
