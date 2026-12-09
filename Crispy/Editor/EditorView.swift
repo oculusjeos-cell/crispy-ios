@@ -35,7 +35,9 @@ struct EditorView: View {
                               overlay: tool == .fix || tool == .add ? model.selectionOverlay : nil,
                               overlayRevision: model.selectionRevision,
                               gizmoCenter: selectionHandles ? model.selectionCenter : nil,
-                              gizmoMoves: selectionHandles, actions: viewportActions)
+                              gizmoMoves: selectionHandles,
+                              gizmoSize: selectionHandles ? max(model.selectionExtent * 0.75, simd_reduce_max(model.dimensions) * 0.12) : nil,
+                              actions: viewportActions)
                     .ignoresSafeArea()
             } else if let error = model.loadError {
                 VStack(spacing: 10) {
@@ -70,7 +72,7 @@ struct EditorView: View {
         }
         .overlay(alignment: .top) {
             if let toast {
-                ToastView(text: toast).padding(.top, 70)
+                ToastView(text: toast).padding(.top, 150)
                     .task(id: toast) {
                         try? await Task.sleep(for: .seconds(2))
                         withAnimation { self.toast = nil }
@@ -195,17 +197,6 @@ struct EditorView: View {
             .accessibilityLabel("Back")
             .accessibilityIdentifier("editorBack")
 
-            Button {
-                draftName = model.scan.name
-                renaming = true
-            } label: {
-                Text(model.scan.name)
-                    .font(.system(size: 17, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .padding(.horizontal, 16).frame(height: 44)
-                    .glassCapsule()
-            }
             Spacer(minLength: 0)
             if model.isWorking { ProgressView().tint(.white).frame(width: 24) }
             Button { model.undo() } label: {
@@ -248,10 +239,23 @@ struct EditorView: View {
 
     private var dimensionsPill: some View {
         let d = model.dimensions
-        return HStack(spacing: 14) {
-            dimension(d.z, "Long")
-            dimension(d.x, "Wide")
-            dimension(d.y, "Tall")
+        return VStack(spacing: 4) {
+            Button {
+                draftName = model.scan.name
+                renaming = true
+            } label: {
+                Text(model.scan.name)
+                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("scanName")
+            HStack(spacing: 14) {
+                dimension(d.z, "Long")
+                dimension(d.x, "Wide")
+                dimension(d.y, "Tall")
+            }
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
         .glassCapsule(interactive: false)

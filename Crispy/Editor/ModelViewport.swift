@@ -157,8 +157,9 @@ enum SceneBuilder {
         let node = SCNNode()
         node.camera = camera
         let radius = max(simd_length(bounds.size) / 2, 0.02)
-        let distance = radius / tan(19 * Float.pi / 180) * 1.12
-        let target = bounds.center
+        // Far enough that the whole model fits with room to spare, aimed low so it sits above the tool panel.
+        let distance = radius / tan(19 * Float.pi / 180) * 1.75
+        let target = bounds.center - SIMD3<Float>(0, radius * 0.45, 0)
         let direction = simd_normalize(SIMD3<Float>(0.75, 0.42, 1))
         let eye = target + direction * distance
         node.simdPosition = eye
@@ -203,6 +204,8 @@ struct ModelViewport: UIViewRepresentable {
     /// Where the move handles sit (the model's center when nil) and whether they have move arrows.
     var gizmoCenter: SIMD3<Float>?
     var gizmoMoves = false
+    /// Size of the move handles in model units; picked from the model when nil.
+    var gizmoSize: Float?
     var actions = ViewportActions()
 
     func makeUIView(context: Context) -> SCNView {
@@ -269,7 +272,7 @@ struct ModelViewport: UIViewRepresentable {
         } else if !showNose {
             nose?.removeFromParentNode()
         }
-        coordinator.updateGizmo(show: mode == .gizmo, center: gizmoCenter, moves: gizmoMoves)
+        coordinator.updateGizmo(show: mode == .gizmo, center: gizmoCenter, moves: gizmoMoves, size: gizmoSize)
         if case .brush = mode {} else { coordinator.hideCursor() }
     }
 
@@ -484,14 +487,14 @@ struct ModelViewport: UIViewRepresentable {
 
         // MARK: Gizmo
 
-        func updateGizmo(show: Bool, center: SIMD3<Float>?, moves: Bool) {
+        func updateGizmo(show: Bool, center: SIMD3<Float>?, moves: Bool, size wanted: Float?) {
             guard let scene = view?.scene else { return }
             if !show {
                 gizmo?.removeFromParentNode()
                 gizmo = nil
                 return
             }
-            let size = max(simd_reduce_max(bounds.size) * (moves ? 0.3 : 0.55), 0.02)
+            let size = max(wanted ?? simd_reduce_max(bounds.size) * 0.38, 0.01)
             if gizmo == nil || moves != gizmoHasArrows || (drag == nil && abs(size - gizmoSize) > gizmoSize * 0.25) {
                 gizmo?.removeFromParentNode()
                 let node = SceneBuilder.gizmo(size: size, arrows: moves)

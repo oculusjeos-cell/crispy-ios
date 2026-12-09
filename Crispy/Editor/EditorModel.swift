@@ -95,6 +95,8 @@ final class EditorModel: ObservableObject {
     @Published var decalKind: LabelItem.Kind = .text
     /// Center of the selection in the shown frame, for its move handles.
     @Published private(set) var selectionCenter: SIMD3<Float>?
+    /// Largest side of the selection in the shown frame.
+    @Published private(set) var selectionExtent: Float = 0
 
     let store: ScanStore
     private var base: CrispyModel?
@@ -538,6 +540,7 @@ final class EditorModel: ObservableObject {
             var b = Bounds.empty
             for p in overlay.positions { b.include(p) }
             selectionCenter = b.isEmpty ? nil : b.center
+            selectionExtent = b.isEmpty ? 0 : simd_reduce_max(b.size)
         }
         overlay.material = SurfaceMaterial(baseColor: SIMD4(1, 0.25, 0.02, 0.55), metallic: 0, roughness: 1, doubleSided: true,
                                            usesAlpha: true)
@@ -584,7 +587,7 @@ final class EditorModel: ObservableObject {
 
     /// Adds a shape beside the model, selected so its handles can move it straight away.
     func addPrimitive(_ primitive: Primitive) {
-        let size = max(simd_reduce_max(dimensions), 0.05) * 0.35
+        let size = max(simd_reduce_max(dimensions), 0.05) * 0.2
         perform { base, frame in
             let shown = CrispyModel(parts: base.parts.map { MeshOps.transformed($0, by: frame) }).bounds
             var part = primitive.part()
