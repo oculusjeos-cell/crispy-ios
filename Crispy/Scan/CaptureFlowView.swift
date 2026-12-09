@@ -1,10 +1,21 @@
 import SwiftUI
 #if !targetEnvironment(simulator)
+import ARKit
 import RealityKit
 #endif
 
 enum CaptureSupport {
+    /// Crispy's LiDAR scanner works on any iPhone with LiDAR.
     @MainActor static var isSupported: Bool {
+        #if targetEnvironment(simulator)
+        false
+        #else
+        ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) || hasAppleCapture
+        #endif
+    }
+
+    /// Apple's Object Capture, used for the optional detailed mode.
+    @MainActor static var hasAppleCapture: Bool {
         #if targetEnvironment(simulator)
         false
         #else
@@ -50,6 +61,7 @@ final class CaptureModel: ObservableObject {
     @Published private(set) var feedback: String?
     @Published var ring = CoverageRing()
     @Published var lap: CarLap = .low
+    @Published private(set) var stalled = false
     let heading = HeadingTracker()
     private var tasks: [Task<Void, Never>] = []
 
@@ -71,6 +83,22 @@ final class CaptureModel: ObservableObject {
         session.start(imagesDirectory: imagesFolder, configuration: configuration)
         self.session = session
         heading.start()
+        // The update streams don't replay the current value, so a quick start can be missed. Read it directly too.
+        handle(session.state)
+        tasks.append(Task { [weak self] in
+            for _ in 0..<600 {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, let session = self.session else { return }
+                self.handle(session.state)
+                if self.feedback == nil, !session.feedback.isEmpty { self.feedback = Self.message(for: session.feedback) }
+            }
+        })
+        // Some newer iPhones never get Apple's scanner past starting. Don't leave people staring at a spinner.
+        tasks.append(Task { [weak self] in
+            try? await Task.sleep(for: .seconds(9))
+            guard let self, self.phase == .starting else { return }
+            self.stalled = true
+        })
 
         tasks.append(Task { [weak self] in
             for await state in session.stateUpdates { self?.handle(state) }
@@ -89,12 +117,14 @@ final class CaptureModel: ObservableObject {
     }
 
     private func handle(_ state: ObjectCaptureSession.CaptureState) {
+        if case .failed = phase { return }
+        if phase == .done { return }
         switch state {
-        case .initializing: phase = .starting
-        case .ready: phase = .ready
-        case .detecting: phase = .detecting
-        case .capturing: if phase != .passDone { phase = .capturing }
-        case .finishing: phase = .finishing
+        case .initializing: if phase != .starting { phase = .starting }
+        case .ready: if phase != .ready { phase = .ready }
+        case .detecting: if phase != .detecting { phase = .detecting }
+        case .capturing: if phase != .passDone && phase != .capturing { phase = .capturing }
+        case .finishing: if phase != .finishing { phase = .finishing }
         case .completed:
             phase = .done
             stopTracking()
@@ -180,19 +210,70 @@ final class CaptureModel: ObservableObject {
     }
 }
 
+/// Picks the scanner. Crispy's LiDAR scanner is the default; Apple's Object Capture is the optional detailed mode
+/// and falls back to LiDAR when it can't start.
 struct CaptureFlowView: View {
+    let scan: Scan
+    let store: ScanStore
+    /// Apple capture: photos are saved and still need building.
+    var onDone: (_ photoCount: Int) -> Void
+    /// LiDAR capture: the model is already built.
+    var onReady: (_ photoCount: Int) -> Void
+    var onCancel: () -> Void
+
+    @State private var detailed = false
+    @State private var notice: String?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if detailed {
+                AppleCaptureView(scan: scan, store: store, onDone: onDone, onCancel: onCancel) { reason in
+                    notice = reason
+                    detailed = false
+                }
+                .transition(.opacity)
+            } else {
+                LidarScanView(scan: scan, store: store, onReady: onReady, onCancel: onCancel,
+                              onDetailed: CaptureSupport.hasAppleCapture && scan.mode == .object ? { detailed = true } : nil)
+                    .transition(.opacity)
+            }
+        }
+        .overlay(alignment: .top) {
+            if let notice {
+                ToastView(text: notice).padding(.top, 64)
+                    .task(id: notice) {
+                        try? await Task.sleep(for: .seconds(4))
+                        withAnimation { self.notice = nil }
+                    }
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: detailed)
+    }
+}
+
+struct AppleCaptureView: View {
     @StateObject private var model: CaptureModel
     @ObservedObject private var heading: HeadingTracker
     var onDone: (_ photoCount: Int) -> Void
     var onCancel: () -> Void
+    var onUnavailable: (String) -> Void
 
-    init(scan: Scan, store: ScanStore, onDone: @escaping (Int) -> Void, onCancel: @escaping () -> Void) {
+    init(scan: Scan, store: ScanStore, onDone: @escaping (Int) -> Void, onCancel: @escaping () -> Void,
+         onUnavailable: @escaping (String) -> Void) {
         let model = CaptureModel(scan: scan, imagesFolder: store.imagesFolder(for: scan),
                                  checkpointFolder: store.checkpointFolder(for: scan))
         _model = StateObject(wrappedValue: model)
         _heading = ObservedObject(wrappedValue: model.heading)
         self.onDone = onDone
         self.onCancel = onCancel
+        self.onUnavailable = onUnavailable
+    }
+
+    private func fallBack(_ reason: String) {
+        model.cancel()
+        model.release()
+        onUnavailable(reason)
     }
 
     var body: some View {
@@ -207,7 +288,7 @@ struct CaptureFlowView: View {
             }
             VStack(spacing: 0) {
                 topBar
-                if let feedback = model.feedback, model.phase == .capturing {
+                if let feedback = model.feedback, [.ready, .detecting, .capturing].contains(model.phase) {
                     Text(feedback)
                         .font(.system(size: 15, weight: .semibold, design: .rounded))
                         .padding(.horizontal, 16).padding(.vertical, 10)
@@ -224,7 +305,16 @@ struct CaptureFlowView: View {
         .preferredColorScheme(.dark)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: model.phase)
         .animation(.easeInOut(duration: 0.2), value: model.feedback)
-        .onAppear { model.start() }
+        .onAppear {
+            // Let the LiDAR scanner's camera session wind down first.
+            Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                model.start()
+            }
+        }
+        .onChange(of: model.stalled) { _, stalled in
+            if stalled { fallBack("Apple's detailed scanner wouldn't start on this iPhone. Back to the LiDAR scanner.") }
+        }
         .onChange(of: model.phase) { _, phase in
             if phase == .done {
                 let count = model.shots
@@ -268,7 +358,7 @@ struct CaptureFlowView: View {
         case .starting, .finishing:
             HStack(spacing: 10) {
                 ProgressView().tint(.white)
-                Text(model.phase == .starting ? "Getting ready" : "Saving photos")
+                Text(model.phase == .starting ? "Starting Apple's scanner" : "Saving photos")
                     .font(.system(size: 16, weight: .semibold, design: .rounded))
             }
             .padding(.horizontal, 20).frame(height: 54)
@@ -326,7 +416,9 @@ struct CaptureFlowView: View {
                 Text("Scan stopped").font(Theme.number(22))
                 Text(message).font(.system(size: 15, design: .rounded)).foregroundStyle(.white.opacity(0.75))
                     .multilineTextAlignment(.center)
-                Button("Close") { model.release(); onCancel() }.buttonStyle(.glassProminent).tint(Theme.accent)
+                Button("Use the LiDAR scanner") { fallBack("Switched to the LiDAR scanner.") }
+                    .buttonStyle(.glassProminent).tint(Theme.accent)
+                Button("Close") { model.release(); onCancel() }.buttonStyle(.glass)
             }
             .padding(18)
             .glassCard(28)
