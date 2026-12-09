@@ -97,7 +97,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/shots"
           xcrun xcresulttool export attachments --path DerivedData/UI.xcresult --output-path "$RUNNER_TEMP/shots" || true
-          ls "$RUNNER_TEMP/shots" | head -60
+          # Small copies printed into the log, so screens can be reviewed where artifact downloads are blocked.
+          python3 scripts/print-shots.py "$RUNNER_TEMP/shots" || true
       - name: Upload screenshots
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

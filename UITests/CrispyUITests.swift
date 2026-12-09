@@ -147,13 +147,19 @@ final class CrispyUITests: XCTestCase {
     }
 
     private func triangles(_ app: XCUIApplication) -> String {
-        app.staticTexts["triangleCount"].label
+        let label = app.staticTexts["triangleCount"]
+        return label.exists ? label.label : ""
     }
 
-    private func waitFor(_ condition: @escaping () -> Bool, _ message: String) {
-        let predicate = NSPredicate { _, _ in condition() }
-        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
-        XCTAssertEqual(XCTWaiter().wait(for: [expectation], timeout: 20), .completed, message)
+    private func waitFor(_ app: XCUIApplication, _ condition: () -> Bool, _ message: String) {
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline {
+            if condition() { return }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        }
+        shot(app, "FAIL-" + message)
+        print("HIERARCHY for \(message)\n" + app.debugDescription)
+        XCTFail(message)
     }
 
     func testShapeToolsAndUndo() {
@@ -170,10 +176,10 @@ final class CrispyUITests: XCTestCase {
         shot(app, "10-fix")
         let start = triangles(app)
         app.buttons["clean.detail"].tap()
-        waitFor({ self.triangles(app) != start }, "more detail adds triangles")
+        waitFor(app, { let t = self.triangles(app); return !t.isEmpty && t != start }, "more detail adds triangles")
         XCTAssertTrue(undo.isEnabled)
         undo.tap()
-        waitFor({ self.triangles(app) == start }, "undo brings the count back")
+        waitFor(app, { self.triangles(app) == start }, "undo brings the count back")
         XCTAssertTrue(app.buttons["redo"].isEnabled)
 
         // Sculpt: a drag across the middle of the model.
@@ -194,14 +200,14 @@ final class CrispyUITests: XCTestCase {
         app.buttons["select.menu"].tap()
         XCTAssertTrue(app.buttons["Select all"].waitForExistence(timeout: 5))
         app.buttons["Select all"].tap()
-        waitFor({ app.staticTexts["selectionCount"].label.contains("picked") }, "everything picked")
+        waitFor(app, { app.staticTexts["selectionCount"].exists && app.staticTexts["selectionCount"].label.contains("picked") }, "everything picked")
         sleep(1)
         shot(app, "12-pick-parts")
         app.buttons["select.delete"].tap()
         app.buttons["Quick fixes"].tap()
-        waitFor({ self.triangles(app).hasPrefix("0 ") }, "all deleted")
+        waitFor(app, { self.triangles(app).hasPrefix("0 ") }, "all deleted")
         undo.tap()
-        waitFor({ !self.triangles(app).hasPrefix("0 ") }, "undo restores the model")
+        waitFor(app, { !self.triangles(app).isEmpty && !self.triangles(app).hasPrefix("0 ") }, "undo restores the model")
 
         // Add a shape, then copy it.
         app.buttons["tool.add"].tap()
