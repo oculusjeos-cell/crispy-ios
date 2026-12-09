@@ -83,6 +83,13 @@ final class LidarScanModel: NSObject, ObservableObject, ARSessionDelegate {
         config.planeDetection = [.horizontal]
         config.isLightEstimationEnabled = true
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { config.frameSemantics.insert(.sceneDepth) }
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.smoothedSceneDepth) {
+            config.frameSemantics.insert(.smoothedSceneDepth)
+        }
+        // Lets each photo be taken at the camera's full resolution.
+        if let format = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing {
+            config.videoFormat = format
+        }
         arView.debugOptions.insert(.showSceneUnderstanding)
         arView.session.run(config, options: [.resetTracking, .removeExistingAnchors])
         startTime = Date()
@@ -224,28 +231,25 @@ final class LidarScanModel: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     private func capture(_ frame: ARFrame, position: SIMD3<Float>, forward: SIMD3<Float>) {
-        guard let box, keyframes.count < 180, writing == 0 else { return }
+        guard let box, keyframes.count < maxPhotos, writing == 0 else { return }
         if let last = lastKeyframe {
             let moved = simd_length(position - last.position)
             let turned = acos(min(1, max(-1, simd_dot(forward, last.forward))))
-            guard moved > (scan.mode == .car ? 0.3 : 0.08) || turned > 0.15 else { return }
+            guard moved > (scan.mode == .car ? 0.3 : 0.07) || turned > 0.13 else { return }
         }
         lastKeyframe = (position, forward)
-
-        let name = String(format: "IMG_%04d.jpg", keyframes.count)
-        let resolution = frame.camera.imageResolution
-        keyframes.append(ScanKeyframe(file: name, transform: frame.camera.transform, intrinsics: frame.camera.intrinsics,
-                                      width: Float(resolution.width), height: Float(resolution.height)))
-        photos = keyframes.count
-
-        let image = CIImage(cvPixelBuffer: frame.capturedImage)
-        let url = store.imagesFolder(for: scan).appendingPathComponent(name)
         writing += 1
-        writer.async { [context] in
-            let data = context.jpegRepresentation(of: image, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                                  options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.88])
-            try? data?.write(to: url, options: .atomic)
-            Task { @MainActor [weak self] in self?.writing -= 1 }
+
+        // LiDAR depth from the live frame, for scale and to help the photo reconstruction.
+        var depth: (data: Data, width: Int, height: Int)?
+        if let map = (frame.smoothedSceneDepth ?? frame.sceneDepth)?.depthMap { depth = DepthIO.copy(map) }
+
+        // A full resolution photo instead of the video frame: much sharper models.
+        arView.session.captureHighResolutionFrame { [weak self] hiRes, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.save(hiRes ?? frame, depth: depth)
+            }
         }
 
         guard !allLapsDone else { return }
@@ -259,52 +263,69 @@ final class LidarScanModel: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
+    private var maxPhotos: Int { scan.mode == .car ? 200 : 150 }
+
+    private func save(_ frame: ARFrame, depth: (data: Data, width: Int, height: Int)?) {
+        let index = keyframes.count
+        let name = String(format: "IMG_%04d.heic", index)
+        let resolution = frame.camera.imageResolution
+        var keyframe = ScanKeyframe(file: name, transform: frame.camera.transform, intrinsics: frame.camera.intrinsics,
+                                    width: Float(resolution.width), height: Float(resolution.height))
+        let folder = store.imagesFolder(for: scan)
+        if let depth {
+            keyframe.depthFile = String(format: "DEPTH_%04d.bin", index)
+            keyframe.depthWidth = depth.width
+            keyframe.depthHeight = depth.height
+        }
+        keyframes.append(keyframe)
+        photos = keyframes.count
+
+        let image = CIImage(cvPixelBuffer: frame.capturedImage)
+        let depthURL = keyframe.depthFile.map { folder.appendingPathComponent($0) }
+        let url = folder.appendingPathComponent(name)
+        writer.async { [context] in
+            let space = CGColorSpace(name: CGColorSpace.sRGB)!
+            let data = context.heifRepresentation(of: image, format: .RGBA8, colorSpace: space,
+                                                  options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.9])
+                ?? context.jpegRepresentation(of: image, colorSpace: space, options: [:])
+            try? data?.write(to: url, options: .atomic)
+            if let depthURL, let depth { try? depth.data.write(to: depthURL, options: .atomic) }
+            Task { @MainActor [weak self] in self?.writing -= 1 }
+        }
+    }
+
     // MARK: Building
 
-    func finish(onReady: @escaping (Int) -> Void) {
+    /// Saves the capture and a quick LiDAR model, then hands over to the photo reconstruction.
+    func finish(onCaptured: @escaping (Int) -> Void) {
         guard let box else { return }
         let anchors = arView.session.currentFrame?.anchors.compactMap { $0 as? ARMeshAnchor } ?? []
         var positions: [SIMD3<Float>] = []
         var indices: [UInt32] = []
         for anchor in anchors { MeshReader.appendTriangles(of: anchor, positions: &positions, indices: &indices) }
         arView.session.pause()
-        phase = .building("Cutting out your scan")
+        phase = .building("Saving your photos")
+        let meshPositions = positions, meshIndices = indices
 
-        let frames = keyframes
         let folder = store.imagesFolder(for: scan)
-        let output = store.modelURL(for: scan)
-        let count = frames.count
-        Task.detached(priority: .userInitiated) { [weak self] in
+        let quickModel = store.lidarModelURL(for: scan)
+        Task { [weak self] in
             // Let the last photos finish writing.
-            try? await Task.sleep(for: .milliseconds(400))
-            if let data = try? JSONEncoder().encode(frames) {
-                try? data.write(to: folder.appendingPathComponent("keyframes.json"))
-            }
-            let part = MeshCutter.cut(positions: positions, indices: indices, box: box)
-            guard part.triangleCount >= 20 else {
-                await self?.failBuild("LiDAR didn't catch enough of it. Scan again a little closer and slower.")
-                return
-            }
-            await self?.setPhase(.building("Painting it from your photos"))
-            let layout = AtlasBaker.layout(triangles: part.triangleCount)
-            var painted = AtlasBaker.unwrap(part, layout: layout)
-            let views = frames.map { $0.projector() }
-            painted.texture = AtlasBaker.bake(painted, layout: layout, toWorld: box.world, views: views) { index in
-                LidarScanModel.loadPhoto(folder.appendingPathComponent(frames[index].file))
-            }
-            if painted.texture == nil { painted.uvs = [] }
-            do {
-                try USDZWriter.data(for: CrispyModel(parts: [painted])).write(to: output, options: .atomic)
-            } catch {
-                await self?.failBuild("Couldn't save the model: \(error.localizedDescription)")
-                return
-            }
-            await MainActor.run { onReady(count) }
+            for _ in 0..<40 where (self?.writing ?? 0) > 0 { try? await Task.sleep(for: .milliseconds(100)) }
+            guard let self else { return }
+            let frames = self.keyframes
+            let count = frames.count
+            await Task.detached(priority: .userInitiated) {
+                try? JSONEncoder().encode(frames).write(to: folder.appendingPathComponent(LidarCapture.keyframesFile))
+                try? JSONEncoder().encode(box).write(to: folder.appendingPathComponent(LidarCapture.boxFile))
+                if let model = LidarCapture.quickModel(positions: meshPositions, indices: meshIndices, box: box,
+                                                       frames: frames, folder: folder) {
+                    try? USDZWriter.data(for: model).write(to: quickModel, options: .atomic)
+                }
+            }.value
+            onCaptured(count)
         }
     }
-
-    private func setPhase(_ phase: Phase) { self.phase = phase }
-    private func failBuild(_ message: String) { phase = .failed(message) }
 
     func retryAfterFailure() {
         keyframes.removeAll()
@@ -314,13 +335,67 @@ final class LidarScanModel: NSObject, ObservableObject, ARSessionDelegate {
         run()
     }
 
-    nonisolated static func loadPhoto(_ url: URL) -> TextureSampler? {
+}
+
+/// Files a LiDAR capture leaves in the scan's Images folder, and the quick LiDAR model.
+enum LidarCapture {
+    static let keyframesFile = "keyframes.json"
+    static let boxFile = "box.json"
+
+    static func quickModel(positions: [SIMD3<Float>], indices: [UInt32], box: ScanBox, frames: [ScanKeyframe],
+                           folder: URL) -> CrispyModel? {
+        let part = MeshCutter.cut(positions: positions, indices: indices, box: box)
+        guard part.triangleCount >= 20 else { return nil }
+        let layout = AtlasBaker.layout(triangles: part.triangleCount)
+        var painted = AtlasBaker.unwrap(part, layout: layout)
+        let views = frames.map { $0.projector() }
+        painted.texture = AtlasBaker.bake(painted, layout: layout, toWorld: box.world, views: views) { index in
+            loadPhoto(folder.appendingPathComponent(frames[index].file))
+        }
+        if painted.texture == nil { painted.uvs = [] }
+        return CrispyModel(parts: [painted])
+    }
+
+    static func loadPhoto(_ url: URL) -> TextureSampler? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                         kCGImageSourceThumbnailMaxPixelSize: 1280,
                                         kCGImageSourceCreateThumbnailWithTransform: false]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         return TextureSampler(image)
+    }
+}
+
+/// Copies LiDAR depth maps in and out of plain bytes.
+enum DepthIO {
+    static func copy(_ buffer: CVPixelBuffer) -> (data: Data, width: Int, height: Int)? {
+        guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_DepthFloat32 else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+        let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
+        var data = Data(capacity: width * height * 4)
+        for y in 0..<height { data.append(base.advanced(by: y * rowBytes).assumingMemoryBound(to: UInt8.self), count: width * 4) }
+        return (data, width, height)
+    }
+
+    static func buffer(_ data: Data, width: Int, height: Int) -> CVPixelBuffer? {
+        guard data.count == width * height * 4 else { return nil }
+        var out: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_DepthFloat32,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &out)
+        guard let out else { return nil }
+        CVPixelBufferLockBaseAddress(out, [])
+        defer { CVPixelBufferUnlockBaseAddress(out, []) }
+        guard let base = CVPixelBufferGetBaseAddress(out) else { return nil }
+        let rowBytes = CVPixelBufferGetBytesPerRow(out)
+        data.withUnsafeBytes { raw in
+            for y in 0..<height {
+                memcpy(base.advanced(by: y * rowBytes), raw.baseAddress!.advanced(by: y * width * 4), width * 4)
+            }
+        }
+        return out
     }
 }
 
@@ -409,17 +484,17 @@ struct ARViewContainer: UIViewRepresentable {
 
 struct LidarScanView: View {
     @StateObject private var model: LidarScanModel
-    var onReady: (Int) -> Void
+    var onCaptured: (Int) -> Void
     var onCancel: () -> Void
     var onDetailed: (() -> Void)?
 
     @State private var dragStart: (box: ScanBox, grab: SIMD3<Float>)?
     @State private var pinchStart: ScanBox?
 
-    init(scan: Scan, store: ScanStore, onReady: @escaping (Int) -> Void, onCancel: @escaping () -> Void,
+    init(scan: Scan, store: ScanStore, onCaptured: @escaping (Int) -> Void, onCancel: @escaping () -> Void,
          onDetailed: (() -> Void)?) {
         _model = StateObject(wrappedValue: LidarScanModel(scan: scan, store: store))
-        self.onReady = onReady
+        self.onCaptured = onCaptured
         self.onCancel = onCancel
         self.onDetailed = onDetailed
     }
@@ -574,7 +649,7 @@ struct LidarScanView: View {
                         ProgressView().tint(.white)
                         Text(step).font(.system(size: 17, weight: .semibold, design: .rounded))
                     }
-                    Text("Takes a few seconds. Keep Crispy open.").font(.system(size: 14, design: .rounded))
+                    Text("Just a moment. Keep Crispy open.").font(.system(size: 14, design: .rounded))
                         .foregroundStyle(.white.opacity(0.7))
                 }
             case .failed(let message):
@@ -646,7 +721,7 @@ struct LidarScanView: View {
                     .font(.system(size: 14, design: .rounded)).foregroundStyle(.white.opacity(0.75))
                     .fixedSize(horizontal: false, vertical: true)
                 Button {
-                    model.finish(onReady: onReady)
+                    model.finish(onCaptured: onCaptured)
                 } label: {
                     Text(model.canFinish ? "Finish" : "Keep going")
                         .font(.system(size: 15, weight: .bold, design: .rounded))

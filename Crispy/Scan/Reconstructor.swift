@@ -1,6 +1,8 @@
 import Foundation
 import SwiftUI
 #if !targetEnvironment(simulator)
+import CoreImage
+import CoreMotion
 import RealityKit
 #endif
 
@@ -14,7 +16,8 @@ final class Reconstructor: ObservableObject {
     @Published private(set) var remaining: TimeInterval?
     private var task: Task<Void, Never>?
 
-    func run(images: URL, checkpoint: URL, output: URL, isArea: Bool) {
+    /// `fromLidarScan`: the photos come from Crispy's scanner with depth, gravity and the box, read as samples.
+    func run(images: URL, checkpoint: URL, output: URL, isArea: Bool, fromLidarScan: Bool = false) {
         guard state != .running else { return }
         state = .running
         progress = 0
@@ -28,7 +31,14 @@ final class Reconstructor: ObservableObject {
                 configuration.checkpointDirectory = checkpoint
                 // Area captures have no single object to cut out.
                 configuration.isObjectMaskingEnabled = !isArea
-                let session = try PhotogrammetrySession(input: images, configuration: configuration)
+                let session: PhotogrammetrySession
+                if fromLidarScan {
+                    configuration.sampleOrdering = .sequential
+                    session = try PhotogrammetrySession(input: try LidarSamples.sequence(folder: images),
+                                                        configuration: configuration)
+                } else {
+                    session = try PhotogrammetrySession(input: images, configuration: configuration)
+                }
                 try? FileManager.default.removeItem(at: output)
                 try session.process(requests: [.modelFile(url: output, detail: .reduced)])
                 for try await event in session.outputs {
@@ -66,6 +76,66 @@ final class Reconstructor: ObservableObject {
         if state == .running { state = .idle }
     }
 }
+
+#if !targetEnvironment(simulator)
+/// Turns a LiDAR scan's saved photos into photogrammetry samples, one at a time so memory stays low.
+enum LidarSamples {
+    static func sequence(folder: URL) throws -> some Sequence<PhotogrammetrySample> {
+        let data = try Data(contentsOf: folder.appendingPathComponent("keyframes.json"))
+        let frames = try JSONDecoder().decode([ScanKeyframe].self, from: data)
+        let box = (try? Data(contentsOf: folder.appendingPathComponent("box.json")))
+            .flatMap { try? JSONDecoder().decode(ScanBox.self, from: $0) }
+        let context = CIContext()
+        return frames.enumerated().lazy.compactMap { pair in
+            sample(id: pair.offset, frame: pair.element, folder: folder, box: box, context: context)
+        }
+    }
+
+    static func sample(id: Int, frame: ScanKeyframe, folder: URL, box: ScanBox?, context: CIContext) -> PhotogrammetrySample? {
+        guard let image = CIImage(contentsOf: folder.appendingPathComponent(frame.file)) else { return nil }
+        let width = Int(image.extent.width), height = Int(image.extent.height)
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer)
+        guard let buffer else { return nil }
+        context.render(image, to: buffer)
+        var sample = PhotogrammetrySample(id: id, image: buffer)
+        if let file = frame.depthFile, let w = frame.depthWidth, let h = frame.depthHeight,
+           let bytes = try? Data(contentsOf: folder.appendingPathComponent(file)),
+           let depth = DepthIO.buffer(bytes, width: w, height: h) {
+            sample.depthDataMap = depth
+        }
+        if let g = frame.gravity { sample.gravity = CMAcceleration(x: Double(g.x), y: Double(g.y), z: Double(g.z)) }
+        if let box, let outline = frame.maskOutline(for: box) {
+            sample.objectMask = mask(outline, width: width, height: height)
+        }
+        return sample
+    }
+
+    /// White inside the box outline, black elsewhere.
+    static func mask(_ outline: [SIMD2<Float>], width: Int, height: Int) -> CVPixelBuffer? {
+        var out: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_OneComponent8,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &out)
+        guard let out else { return nil }
+        CVPixelBufferLockBaseAddress(out, [])
+        defer { CVPixelBufferUnlockBaseAddress(out, []) }
+        guard let base = CVPixelBufferGetBaseAddress(out),
+              let cg = CGContext(data: base, width: width, height: height, bitsPerComponent: 8,
+                                 bytesPerRow: CVPixelBufferGetBytesPerRow(out), space: CGColorSpaceCreateDeviceGray(),
+                                 bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        cg.setFillColor(gray: 0, alpha: 1)
+        cg.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        cg.setFillColor(gray: 1, alpha: 1)
+        // Bitmap contexts draw with y up from the bottom row.
+        let points = outline.map { CGPoint(x: CGFloat($0.x), y: CGFloat(Float(height) - $0.y)) }
+        cg.addLines(between: points)
+        cg.closePath()
+        cg.fillPath()
+        return out
+    }
+}
+#endif
 
 struct ReconstructView: View {
     let scan: Scan
@@ -117,6 +187,11 @@ struct ReconstructView: View {
                         .padding(.horizontal, 30).frame(height: 50)
                 }
                 .buttonStyle(.glassProminent).tint(Theme.accent)
+                if hasQuickModel {
+                    Button("Use the quick LiDAR model") { useQuickModel() }
+                        .buttonStyle(.glass)
+                        .accessibilityIdentifier("build.quick")
+                }
             }
             Spacer()
         }
@@ -167,6 +242,20 @@ struct ReconstructView: View {
         updated.status = .building
         store.save(updated)
         builder.run(images: store.imagesFolder(for: scan), checkpoint: store.checkpointFolder(for: scan),
-                    output: store.modelURL(for: scan), isArea: scan.mode == .car)
+                    output: store.modelURL(for: scan), isArea: scan.mode == .car,
+                    fromLidarScan: store.isLidarCapture(scan))
+    }
+
+    private var hasQuickModel: Bool { FileManager.default.fileExists(atPath: store.lidarModelURL(for: scan).path) }
+
+    private func useQuickModel() {
+        let output = store.modelURL(for: scan)
+        try? FileManager.default.removeItem(at: output)
+        guard (try? FileManager.default.copyItem(at: store.lidarModelURL(for: scan), to: output)) != nil else { return }
+        var updated = scan
+        updated.status = .ready
+        updated.failure = nil
+        store.save(updated)
+        onReady(updated)
     }
 }

@@ -217,8 +217,8 @@ struct CaptureFlowView: View {
     let store: ScanStore
     /// Apple capture: photos are saved and still need building.
     var onDone: (_ photoCount: Int) -> Void
-    /// LiDAR capture: the model is already built.
-    var onReady: (_ photoCount: Int) -> Void
+    /// LiDAR capture: photos, depth and a quick LiDAR model are saved; the photo build comes next.
+    var onCaptured: (_ photoCount: Int) -> Void
     var onCancel: () -> Void
 
     @State private var detailed = false
@@ -234,7 +234,7 @@ struct CaptureFlowView: View {
                 }
                 .transition(.opacity)
             } else {
-                LidarScanView(scan: scan, store: store, onReady: onReady, onCancel: onCancel,
+                LidarScanView(scan: scan, store: store, onCaptured: onCaptured, onCancel: onCancel,
                               onDetailed: CaptureSupport.hasAppleCapture && scan.mode == .object ? { detailed = true } : nil)
                     .transition(.opacity)
             }

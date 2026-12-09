@@ -173,6 +173,12 @@ struct ScanKeyframe: Codable, Equatable {
     var columns: [SIMD4<Float>]
     var fx: Float, fy: Float, cx: Float, cy: Float
     var width: Float, height: Float
+    /// LiDAR depth saved next to the photo (raw Float32 meters, row by row).
+    var depthFile: String?
+    var depthWidth: Int?
+    var depthHeight: Int?
+    /// Gravity in the iPhone's own axes (portrait: x right, y up, z out of the screen), in g.
+    var gravity: SIMD3<Float>?
 
     var transform: simd_float4x4 { simd_float4x4(columns: (columns[0], columns[1], columns[2], columns[3])) }
     var position: SIMD3<Float> { SIMD3(columns[3].x, columns[3].y, columns[3].z) }
@@ -186,6 +192,35 @@ struct ScanKeyframe: Codable, Equatable {
         cy = intrinsics.columns.2.y
         self.width = width
         self.height = height
+        gravity = Self.deviceGravity(cameraTransform: transform)
+    }
+
+    /// ARKit's camera axes are the sensor's landscape axes: camera x is the phone's -y, camera y is the phone's x.
+    static func deviceGravity(cameraTransform t: simd_float4x4) -> SIMD3<Float> {
+        let r = simd_float3x3(SIMD3(t.columns.0.x, t.columns.0.y, t.columns.0.z),
+                              SIMD3(t.columns.1.x, t.columns.1.y, t.columns.1.z),
+                              SIMD3(t.columns.2.x, t.columns.2.y, t.columns.2.z))
+        let g = r.transpose * SIMD3<Float>(0, -1, 0)
+        return SIMD3(g.y, -g.x, g.z)
+    }
+
+    /// Outline of the box as seen in this photo, padded, in pixels (y down). Nil if the box isn't fully in front.
+    func maskOutline(for box: ScanBox, padding: Float = 0.06) -> [SIMD2<Float>]? {
+        let view = transform.inverse
+        var points: [SIMD2<Float>] = []
+        for corner in box.corners {
+            let c = view * SIMD4(corner, 1)
+            let depth = -c.z
+            guard depth > 0.05 else { return nil }
+            points.append(SIMD2(fx * c.x / depth + cx, fy * -c.y / depth + cy))
+        }
+        let hull = ConvexHull.of(points)
+        guard hull.count >= 3 else { return nil }
+        var center = SIMD2<Float>(0, 0)
+        for p in hull { center += p }
+        center /= Float(hull.count)
+        let grow = 1 + padding
+        return hull.map { center + ($0 - center) * grow }
     }
 
     func projector() -> Projector { Projector(frame: self, view: transform.inverse) }
@@ -521,5 +556,27 @@ struct ScanLap: Equatable {
             ScanLap(title: "Lap 1 · Around it", hint: "Walk slowly around it with the phone at its height."),
             ScanLap(title: "Lap 2 · From above", hint: "Raise the phone and tilt it down so the top shows."),
         ]
+    }
+}
+
+enum ConvexHull {
+    /// Monotone chain, counterclockwise in y-up terms.
+    static func of(_ points: [SIMD2<Float>]) -> [SIMD2<Float>] {
+        let p = points.sorted { $0.x != $1.x ? $0.x < $1.x : $0.y < $1.y }
+        guard p.count > 2 else { return p }
+        func cross(_ o: SIMD2<Float>, _ a: SIMD2<Float>, _ b: SIMD2<Float>) -> Float {
+            (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+        }
+        var lower: [SIMD2<Float>] = []
+        for q in p {
+            while lower.count >= 2 && cross(lower[lower.count - 2], lower[lower.count - 1], q) <= 0 { lower.removeLast() }
+            lower.append(q)
+        }
+        var upper: [SIMD2<Float>] = []
+        for q in p.reversed() {
+            while upper.count >= 2 && cross(upper[upper.count - 2], upper[upper.count - 1], q) <= 0 { upper.removeLast() }
+            upper.append(q)
+        }
+        return Array(lower.dropLast() + upper.dropLast())
     }
 }
