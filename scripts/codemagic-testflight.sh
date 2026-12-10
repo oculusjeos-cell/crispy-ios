@@ -83,7 +83,9 @@ fi
 [ -n "$team" ] || { echo "error: could not read the team id for $APP_BUNDLE_ID from App Store Connect"; exit 1; }
 echo "Team id found."
 
-build_number="${BUILD_PREFIX}.${BUILD_NUMBER:-1}"
+# Minutes since 2026-01-01 UTC: always rising, whichever Codemagic workflow uploads.
+# (Each workflow has its own BUILD_NUMBER counter, so 1.$BUILD_NUMBER collided and new builds sorted below old ones.)
+build_number="${BUILD_PREFIX}.$(( ($(date -u +%s) - 1767225600) / 60 ))"
 archive="$work/App.xcarchive"
 project=$(ls -d *.xcodeproj | head -1)
 bundle_setting=()
