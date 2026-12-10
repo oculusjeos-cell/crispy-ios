@@ -56,9 +56,8 @@ enum Look: String, CaseIterable, Identifiable, Codable {
 }
 
 enum RawDeveloper {
-    /// Export context per Apple's guidance for one-shot full-size renders: no intermediate cache, and a bigger
-    /// memory budget than the 256 MB default so large photos render in fewer, faster passes.
-    private static let context = CIContext(options: [.cacheIntermediates: false, .memoryLimit: 1024])
+    /// Export context per Apple's guidance for one-shot full-size renders: no intermediate cache.
+    private static let context = CIContext(options: [.cacheIntermediates: false])
 
     /// Builds the look's filter graphs once at launch, so the first shot isn't slower than the rest.
     static func warmUp() {
