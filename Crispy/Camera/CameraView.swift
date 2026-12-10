@@ -66,6 +66,13 @@ struct CameraView: View {
         let lensBottom: CGFloat = isVideo ? fullHeight - bottomInset - 150 : frameTop + frameHeight - 12
         return ZStack(alignment: .top) {
             Color.black
+            if camera.isAvailable {
+                // The scene shows through the bars, softly, like looking past the frame.
+                BackdropLayer(camera: camera, placement: CGRect(x: 0, y: frameTop, width: width, height: frameHeight))
+                    .frame(width: width, height: fullHeight)
+                    .overlay(Color.black.opacity(0.42))
+                    .allowsHitTesting(false)
+            }
             viewfinder
                 .frame(width: width, height: frameHeight)
                 .offset(y: frameTop)
@@ -73,14 +80,13 @@ struct CameraView: View {
                 topBar
                     .frame(height: 48)
                     .padding(.top, topInset)
-                    .background(isVideo ? AnyShapeStyle(LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom))
-                                        : AnyShapeStyle(Color.black))
+                    .background(LinearGradient(colors: [.black.opacity(isVideo ? 0.45 : 0.2), .clear], startPoint: .top, endPoint: .bottom))
                 Spacer(minLength: 0)
                 bottomControls
                     .padding(.top, 12)
                     .padding(.bottom, bottomInset)
                     .frame(maxWidth: .infinity)
-                    .background(isVideo ? Color.black.opacity(0.35) : Color.clear)
+                    .background(LinearGradient(colors: [.clear, .black.opacity(isVideo ? 0.45 : 0.2)], startPoint: .top, endPoint: .bottom))
             }
             .frame(height: fullHeight)
             // Lenses float on the bottom edge of the picture; pro controls sit just above them.

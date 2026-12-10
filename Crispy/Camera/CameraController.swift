@@ -98,6 +98,8 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
     var wantsPeaking = false
     /// Viewfinder layer that shows the final look live.
     weak var liveView: LiveLookView?
+    /// Full-screen blurred copy of the picture that shows through the see-through top and bottom bars.
+    weak var backdropView: LiveLookView?
     private var liveActive = false
     private var liveIntensity: Float = 0.8
     private var liveEnhanced = true
@@ -1105,6 +1107,9 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
             DispatchQueue.main.async { if image != nil || self.overlay != nil { self.overlay = image } }
         }
         if smartOn, frameCounter % 12 == 0 { detectScene(pixelBuffer) }
+        if frameCounter % 2 == 0, let backdrop = backdropView {
+            backdrop.display(LiveLookView.backdrop(CIImage(cvPixelBuffer: pixelBuffer)))
+        }
         if liveActive, let live = liveView {
             let frame = CIImage(cvPixelBuffer: pixelBuffer)
             live.display(SceneLook.preview(liveScene, to: frame, intensity: liveIntensity, enhanced: liveEnhanced))

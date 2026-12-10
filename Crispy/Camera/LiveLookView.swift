@@ -8,6 +8,11 @@ final class LiveLookView: MTKView {
     private let ciContext: CIContext?
     private let lock = NSLock()
     private var pending: CIImage?
+    /// Backdrop mode: where the sharp picture sits on screen, in points. The blurred copy is drawn there at the
+    /// same scale and its edges run on past it, so the bars look like the scene continuing behind them.
+    var placement: CGRect? {
+        didSet { if placement != oldValue { setNeedsDisplay() } }
+    }
 
     init() {
         let device = MTLCreateSystemDefaultDevice()
@@ -47,7 +52,9 @@ final class LiveLookView: MTKView {
         guard let drawable = currentDrawable, let buffer = commandQueue?.makeCommandBuffer(), let ciContext else { return }
         let size = drawableSize
         let target: CIImage
-        if let image {
+        if let image, let placement, bounds.width > 0 {
+            target = Self.place(image, in: placement, viewHeight: bounds.height, scale: size.width / bounds.width, into: size)
+        } else if let image {
             target = Self.aspectFill(image, into: size)
         } else {
             target = CIImage(color: .clear).cropped(to: CGRect(origin: .zero, size: size))
@@ -67,6 +74,31 @@ final class LiveLookView: MTKView {
             .concatenating(CGAffineTransform(scaleX: scale, y: scale))
             .concatenating(CGAffineTransform(translationX: (size.width - w) / 2, y: (size.height - h) / 2))
         return image.transformed(by: t).cropped(to: CGRect(origin: .zero, size: size))
+    }
+
+    /// Small, soft copy of a camera frame for the backdrop (cheap to make every other frame).
+    static func backdrop(_ frame: CIImage) -> CIImage {
+        let e = frame.extent
+        guard e.width > 0 else { return frame }
+        let s = 96 / e.width
+        let small = frame.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)
+            .concatenating(CGAffineTransform(scaleX: s, y: s)))
+        let box = CGRect(x: 0, y: 0, width: e.width * s, height: e.height * s)
+        return small.clampedToExtent().applyingGaussianBlur(sigma: 2.5).cropped(to: box)
+    }
+
+    /// Puts `image` over `rect` (points, top-left origin) and lets its edge pixels run on to fill `size`.
+    static func place(_ image: CIImage, in rect: CGRect, viewHeight: CGFloat, scale: CGFloat, into size: CGSize) -> CIImage {
+        let e = image.extent
+        guard e.width > 0, e.height > 0, rect.width > 0 else { return image }
+        let k = rect.width * scale / e.width
+        // Core Image is y-up; the render flips, so the top of the screen is y = size.height.
+        let x = rect.minX * scale
+        let y = (viewHeight - rect.maxY) * scale
+        let t = CGAffineTransform(translationX: -e.minX, y: -e.minY)
+            .concatenating(CGAffineTransform(scaleX: k, y: k))
+            .concatenating(CGAffineTransform(translationX: x, y: y))
+        return image.clampedToExtent().transformed(by: t).cropped(to: CGRect(origin: .zero, size: size))
     }
 
     /// Renders upright into a Metal texture (whose first row is the top).
@@ -91,6 +123,30 @@ struct LiveLookLayer: UIViewRepresentable {
 
     func updateUIView(_ view: LiveLookView, context: Context) {
         if camera.liveView !== view { camera.liveView = view }
+    }
+
+    static func dismantleUIView(_ view: LiveLookView, coordinator: ()) {
+        view.clear()
+    }
+}
+
+/// The blurred full-screen picture behind the camera screen's see-through bars.
+struct BackdropLayer: UIViewRepresentable {
+    let camera: CameraController
+    var placement: CGRect
+
+    func makeUIView(context: Context) -> LiveLookView {
+        let view = LiveLookView()
+        view.isUserInteractionEnabled = false
+        view.contentScaleFactor = 1
+        view.placement = placement
+        camera.backdropView = view
+        return view
+    }
+
+    func updateUIView(_ view: LiveLookView, context: Context) {
+        view.placement = placement
+        if camera.backdropView !== view { camera.backdropView = view }
     }
 
     static func dismantleUIView(_ view: LiveLookView, coordinator: ()) {
