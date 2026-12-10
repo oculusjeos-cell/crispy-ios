@@ -51,7 +51,7 @@ struct CameraView: View {
         .onChange(of: camera.focusResetCount) { _, _ in withAnimation { focusPoint = nil } }
         .onReceive(NotificationCenter.default.publisher(for: .crispyShutterFired)) { _ in
             blink = true
-            withAnimation(.easeOut(duration: 0.22)) { blink = false }
+            withAnimation(.easeOut(duration: 0.12)) { blink = false }
         }
     }
 
@@ -265,7 +265,7 @@ struct CameraView: View {
                     .transition(.scale(scale: 1.6).combined(with: .opacity))
                     .allowsHitTesting(false)
             }
-            Color.black.opacity(blink ? 0.85 : 0).allowsHitTesting(false)
+            Color.black.opacity(blink ? 0.45 : 0).allowsHitTesting(false)
         }
         .background(GeometryReader { geo in
             Color.clear.onAppear { viewfinderSize = geo.size }.onChange(of: geo.size) { _, s in viewfinderSize = s }

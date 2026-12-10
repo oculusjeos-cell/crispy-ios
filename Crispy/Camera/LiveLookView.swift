@@ -8,6 +8,11 @@ final class LiveLookView: MTKView {
     private let ciContext: CIContext?
     private let lock = NSLock()
     private var pending: CIImage?
+    private var lastFrame = CACurrentMediaTime()
+    private var watchdog: Timer?
+    /// When frames stop coming (the camera is busy taking a photo), fade out so the live preview underneath
+    /// keeps moving instead of a frozen picture. Off for the backdrop.
+    var hidesWhenStalled = true
     /// Backdrop mode: where the sharp picture sits on screen, in points. The blurred copy is drawn there at the
     /// same scale and its edges run on past it, so the bars look like the scene continuing behind them.
     var placement: CGRect? {
@@ -28,6 +33,19 @@ final class LiveLookView: MTKView {
         contentMode = .scaleAspectFill
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        watchdog?.invalidate()
+        watchdog = nil
+        guard window != nil, hidesWhenStalled else { return }
+        watchdog = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let stalled = CACurrentMediaTime() - self.lastFrame > 0.15
+            let target: CGFloat = stalled ? 0 : 1
+            if self.alpha != target { UIView.animate(withDuration: 0.12) { self.alpha = target } }
+        }
+    }
+
     required init(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     /// Called from the video queue with each processed frame.
@@ -35,7 +53,10 @@ final class LiveLookView: MTKView {
         lock.lock()
         pending = image
         lock.unlock()
-        DispatchQueue.main.async { self.setNeedsDisplay() }
+        DispatchQueue.main.async {
+            self.lastFrame = CACurrentMediaTime()
+            self.setNeedsDisplay()
+        }
     }
 
     func clear() {
@@ -137,6 +158,7 @@ struct BackdropLayer: UIViewRepresentable {
 
     func makeUIView(context: Context) -> LiveLookView {
         let view = LiveLookView()
+        view.hidesWhenStalled = false
         view.isUserInteractionEnabled = false
         view.contentScaleFactor = 1
         view.placement = placement

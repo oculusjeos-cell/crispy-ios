@@ -56,7 +56,19 @@ enum Look: String, CaseIterable, Identifiable, Codable {
 }
 
 enum RawDeveloper {
-    private static let context = CIContext(options: [.cacheIntermediates: false])
+    /// Low GPU priority, so developing never steals frames from the live viewfinder.
+    private static let context = CIContext(options: [.cacheIntermediates: false, .priorityRequestLow: true])
+
+    /// Builds the look's filter graphs once at launch, so the first shot isn't slower than the rest.
+    static func warmUp() {
+        DispatchQueue.global(qos: .utility).async {
+            let tile = CIImage(color: CIColor(red: 0.4, green: 0.5, blue: 0.7)).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 48))
+            for scene in [SmartScene.general, .daySky, .goldenHour] {
+                let image = finish(SceneLook.apply(scene, to: tile, mono: false, context: context), recipe: Look.natural.recipe)
+                _ = context.heifRepresentation(of: image, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!, options: [:])
+            }
+        }
+    }
 
     enum DevelopError: Error { case unreadable, encode }
 

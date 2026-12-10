@@ -130,6 +130,9 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
     private var subjectObserver: NSObjectProtocol?
     private var configured = false
     private var frameCounter = 0
+    /// Set when the shutter fires: the next viewfinder frame becomes the thumbnail at once.
+    private var thumbFromFeed = false
+    private let thumbContext = CIContext(options: [.cacheIntermediates: false, .priorityRequestLow: true])
     private var pending: [Int64: (PhotoFormat, Look, Bool, SmartScene, Float, Bool)] = [:]
     private let pendingLock = NSLock()
     private var nightJobs: [Int64: NightJob] = [:]
@@ -212,6 +215,7 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
         if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
         session.commitConfiguration()
         configured = true
+        RawDeveloper.warmUp()
         use(mainDevice, lens: main)
         DispatchQueue.main.async {
             self.lenses = options
@@ -944,6 +948,7 @@ extension Notification.Name {
 
 extension CameraController: AVCapturePhotoCaptureDelegate {
     func photoOutput(_ output: AVCapturePhotoOutput, willCapturePhotoFor resolvedSettings: AVCaptureResolvedPhotoSettings) {
+        videoQueue.async { self.thumbFromFeed = true }
         DispatchQueue.main.async { NotificationCenter.default.post(name: .crispyShutterFired, object: nil) }
     }
 
@@ -1032,10 +1037,10 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
             return
         }
         let isRaw = photo.isRawPhoto
-        // Show the shot right away from the file's embedded preview, then develop and save behind the scenes.
-        let quick = RawDeveloper.thumbnail(data, fast: true)
+        // The thumbnail already came from the viewfinder; develop and save behind the scenes, on low GPU priority
+        // so the live picture never stalls.
         DispatchQueue.main.async { self.developing += 1 }
-        finishCapture(thumbnail: quick, message: nil)
+        finishCapture(thumbnail: nil, message: nil)
         developQueue.async {
             defer { DispatchQueue.main.async { self.developing = max(0, self.developing - 1) } }
             do {
@@ -1096,6 +1101,15 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         frameCounter += 1
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        if thumbFromFeed {
+            thumbFromFeed = false
+            let frame = CIImage(cvPixelBuffer: pixelBuffer)
+            let k = 240 / max(frame.extent.width, 1)
+            let small = frame.transformed(by: CGAffineTransform(scaleX: k, y: k))
+            if let cg = thumbContext.createCGImage(small, from: small.extent) {
+                DispatchQueue.main.async { self.lastThumbnail = UIImage(cgImage: cg) }
+            }
+        }
         if frameCounter % 6 == 0 {
             let bins = Histogram.luma(pixelBuffer, bins: 48)
             DispatchQueue.main.async { self.histogram = bins }
