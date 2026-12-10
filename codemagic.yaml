@@ -94,3 +94,29 @@ workflows:
     scripts:
       - name: TestFlight report
         script: bash scripts/codemagic-asc-beta.sh
+
+  mac-session:
+    name: Mac screen session (Xcode Cloud setup)
+    # Start from the Codemagic website with "Enable SSH/VNC access" ticked. Prepares both apps' Xcode projects
+    # on the Desktop, then keeps the Mac open until a file named DONE is put on the Desktop (or 25 min pass).
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: Prepare Crispy and Redline projects
+        script: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null || brew install xcodegen
+          git remote set-url origin https://github.com/oculusjeos-cell/crispy-ios.git
+          xcodegen generate
+          ln -sfn "$CM_BUILD_DIR" "$HOME/Desktop/crispy-ios"
+          git clone --depth 1 https://github.com/oculusjeos-cell/redline-ios-app.git "$HOME/Desktop/redline-ios-app"
+          (cd "$HOME/Desktop/redline-ios-app" && xcodegen generate)
+          open -a Xcode "$CM_BUILD_DIR/Crispy.xcodeproj" || true
+      - name: Keep the Mac open (put a file named DONE on the Desktop to finish)
+        script: |
+          for i in $(seq 1 150); do
+            [ -e "$HOME/Desktop/DONE" ] && exit 0
+            sleep 10
+          done
