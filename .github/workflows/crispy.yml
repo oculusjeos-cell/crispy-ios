@@ -1,5 +1,5 @@
 name: Crispy tests
-# Full Crispy test run on Apple silicon. Runs on this private repository.
+# Full Crispy test run on Apple silicon (free on GitHub since the repository is public).
 on:
   workflow_dispatch:
     inputs:
