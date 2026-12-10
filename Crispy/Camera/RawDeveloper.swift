@@ -56,8 +56,9 @@ enum Look: String, CaseIterable, Identifiable, Codable {
 }
 
 enum RawDeveloper {
-    /// Low GPU priority, so developing never steals frames from the live viewfinder.
-    private static let context = CIContext(options: [.cacheIntermediates: false, .priorityRequestLow: true])
+    /// Export context per Apple's guidance for one-shot full-size renders: no intermediate cache, and a bigger
+    /// memory budget than the 256 MB default so large photos render in fewer, faster passes.
+    private static let context = CIContext(options: [.cacheIntermediates: false, .memoryLimit: 1024])
 
     /// Builds the look's filter graphs once at launch, so the first shot isn't slower than the rest.
     static func warmUp() {
@@ -73,11 +74,14 @@ enum RawDeveloper {
     enum DevelopError: Error { case unreadable, encode }
 
     /// Develops DNG data (Apple ProRAW or Bayer RAW) into a full size HEIC.
+    /// `scale` (per side, 0...1) develops a 48 MP capture straight to a smaller size, which decodes only what's
+    /// needed: sharper and cleaner than a native capture at that size, and much faster than full size.
     static func develop(_ dng: Data, look: Look, scene: SmartScene = .general, intensity: Float = 1, enhanced: Bool = true,
-                        quality: Double = 0.9) throws -> Data {
+                        quality: Double = 0.9, scale: Float = 1) throws -> Data {
         guard let raw = CIRAWFilter(imageData: dng, identifierHint: "com.adobe.raw-image") else {
             throw DevelopError.unreadable
         }
+        if scale < 0.99 { raw.scaleFactor = max(0.25, scale) }
         configure(raw, recipe: look.recipe)
         if raw.isLuminanceNoiseReductionSupported, scene.noiseReduction > look.recipe.noiseReduction {
             raw.luminanceNoiseReductionAmount *= scene.noiseReduction / max(look.recipe.noiseReduction, 0.01)
@@ -91,6 +95,28 @@ enum RawDeveloper {
         let options: [CIImageRepresentationOption: Any] = [
             CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): quality,
         ]
+        guard let heic = context.heifRepresentation(of: image, format: .RGBA8, colorSpace: space, options: options) else {
+            throw DevelopError.encode
+        }
+        return heic
+    }
+
+    /// Puts the Crispy scene look on a photo Apple already processed (iPhones without ProRAW). Keeps the
+    /// photo's own color space and gain map handling simple: the look is applied in display P3.
+    static func developProcessed(_ data: Data, look: Look, scene: SmartScene, intensity: Float, enhanced: Bool,
+                                 quality: Double = 0.9) throws -> Data {
+        guard var image = CIImage(data: data, options: [.applyOrientationProperty: true]) else { throw DevelopError.unreadable }
+        let properties = image.properties
+        image = SceneLook.apply(scene, to: image, mono: look == .mono, context: context, intensity: intensity, enhanced: enhanced)
+        if look == .mono { image = finish(image, recipe: look.recipe) }
+        let space = CGColorSpace(name: CGColorSpace.displayP3)!
+        let options: [CIImageRepresentationOption: Any] = [
+            CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): quality,
+        ]
+        // Keep the camera's metadata (EXIF, location); the pixels are already upright.
+        var meta = properties
+        meta[kCGImagePropertyOrientation as String] = 1
+        image = image.settingProperties(meta)
         guard let heic = context.heifRepresentation(of: image, format: .RGBA8, colorSpace: space, options: options) else {
             throw DevelopError.encode
         }

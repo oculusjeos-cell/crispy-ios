@@ -566,6 +566,7 @@ struct PhotoFormatMenu: View {
     private var megapixelText: String {
         let mp = camera.settings.megapixels
         if mp > 0 { return "\(mp)MP" }
+        if camera.settings.format == .crispy { return "\(camera.tuning.developMegapixels)MP" }
         return camera.megapixelOptions.last.map { "\($0)MP" } ?? "MAX"
     }
 
@@ -585,7 +586,9 @@ struct PhotoFormatMenu: View {
             }
             if camera.settings.format != .bayerRAW {
                 Picker("Resolution", selection: $camera.settings.megapixels) {
-                    Text("Max\(camera.megapixelOptions.last.map { " (\($0) MP)" } ?? "")").tag(0)
+                    Text(camera.settings.format == .crispy
+                         ? "Auto (\(camera.tuning.developMegapixels) MP)"
+                         : "Max\(camera.megapixelOptions.last.map { " (\($0) MP)" } ?? "")").tag(0)
                     ForEach(camera.megapixelOptions.reversed(), id: \.self) { mp in Text("\(mp) MP").tag(mp) }
                 }
                 .pickerStyle(.menu)

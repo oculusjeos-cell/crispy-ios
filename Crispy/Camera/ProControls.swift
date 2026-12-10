@@ -201,7 +201,7 @@ struct CameraSettingsView: View {
                         Toggle("Keep a RAW copy", isOn: $camera.settings.keepRAW)
                     }
                     Picker("Resolution", selection: $camera.settings.megapixels) {
-                        Text("Max").tag(0)
+                        Text(camera.settings.format == .crispy ? "Auto" : "Max").tag(0)
                         ForEach(camera.megapixelOptions.reversed(), id: \.self) { Text("\($0) MP").tag($0) }
                     }
                     if camera.settings.format.isProcessedByApple {
@@ -213,7 +213,14 @@ struct CameraSettingsView: View {
                 } header: {
                     Text("Photo")
                 } footer: {
-                    Text(camera.settings.format.detail)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(camera.settings.format.detail)
+                        if camera.settings.format == .crispy {
+                            Text("Tuned for \(camera.profile.name): \(camera.tuning.summary).")
+                                .accessibilityIdentifier("deviceTuning")
+                        }
+                        if let timing = camera.lastTiming { Text(timing.text) }
+                    }
                 }
 
                 Section {

@@ -6,8 +6,8 @@ import SwiftUI
 enum PhotoSaver {
     /// Saves a photo (with `type` as its file type when it isn't HEIC or JPEG), with the original RAW attached when given.
     static func save(_ photo: Data, type: String?, raw: Data?, completion: @escaping (String?) -> Void) {
-        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
-            guard status == .authorized || status == .limited else {
+        withAccess { granted in
+            guard granted else {
                 completion("Allow Crispy to add photos in Settings to save your shots.")
                 return
             }
@@ -28,6 +28,13 @@ enum PhotoSaver {
                 completion(ok ? nil : "Couldn't save that photo.")
             }
         }
+    }
+
+    /// Goes straight to saving once access was granted; only asks the first time.
+    private static func withAccess(_ body: @escaping (Bool) -> Void) {
+        let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+        if status == .authorized || status == .limited { body(true); return }
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { body($0 == .authorized || $0 == .limited) }
     }
 
     /// Saves a recorded movie file.

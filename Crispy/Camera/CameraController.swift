@@ -60,6 +60,10 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
 
     // What this lens can do.
     @Published private(set) var megapixelOptions: [Int] = []
+    /// The iPhone model, and how shots are taken and developed on this camera.
+    let profile = DeviceProfile.current
+    @Published private(set) var tuning = CaptureTuning(source: .processed, developMegapixels: 12, captureMegapixels: 12)
+    @Published private(set) var lastTiming: ShotTiming?
     @Published private(set) var hasProRAW = false
     @Published private(set) var hasBayerRAW = false
     @Published private(set) var hasFlash = false
@@ -133,7 +137,17 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
     /// Set when the shutter fires: the next viewfinder frame becomes the thumbnail at once.
     private var thumbFromFeed = false
     private let thumbContext = CIContext(options: [.cacheIntermediates: false, .priorityRequestLow: true])
-    private var pending: [Int64: (PhotoFormat, Look, Bool, SmartScene, Float, Bool)] = [:]
+    private struct PendingShot {
+        var format: PhotoFormat
+        var look: Look
+        var keepRAW: Bool
+        var scene: SmartScene
+        var intensity: Float
+        var enhanced: Bool
+        var tuning: CaptureTuning
+        var started: CFTimeInterval
+    }
+    private var pending: [Int64: PendingShot] = [:]
     private let pendingLock = NSLock()
     private var nightJobs: [Int64: NightJob] = [:]
 
@@ -505,6 +519,9 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
         let photoChanged = old.zeroShutterLag != settings.zeroShutterLag || old.processing != settings.processing
             || old.mirrorFront != settings.mirrorFront
         if settings.recordAudio, !old.recordAudio || mode == .video { requestMicrophoneIfNeeded() }
+        if old.megapixels != settings.megapixels || old.format != settings.format || old.processing != settings.processing {
+            updateTuning()
+        }
         guard configured, isAvailable, !isRecording else { return }
         if mode == .video, videoChanged || photoChanged {
             sessionQueue.async { self.applyMode() }
@@ -516,6 +533,20 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
                 self.session.commitConfiguration()
                 self.configureConnections(s)
             }
+        }
+    }
+
+    /// Picks capture and develop sizes for this camera and readies the photo pipeline for them, so the first shot
+    /// doesn't wait for allocations. Main thread.
+    private func updateTuning() {
+        let next = CaptureTuning.make(sizes: megapixelOptions, proRAW: hasProRAW, requested: settings.megapixels)
+        if next != tuning { tuning = next }
+        guard configured, isAvailable, mode == .photo else { return }
+        let s = settings, t = next
+        sessionQueue.async {
+            guard self.session.isRunning, self.session.outputs.contains(self.photoOutput) else { return }
+            let prepared = self.photoSettings(for: s, tuning: t)
+            self.photoOutput.setPreparedPhotoSettingsArray([prepared], completionHandler: nil)
         }
     }
 
@@ -542,6 +573,7 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
         let zoomHi = max(zoomLo + 0.01, min(device.maxAvailableVideoZoomFactor, 15))
         let biasLo = device.minExposureTargetBias, biasHi = device.maxExposureTargetBias
         DispatchQueue.main.async {
+            defer { self.updateTuning() }
             self.megapixelOptions = pixels.sorted()
             self.hasProRAW = proRAW
             self.hasBayerRAW = bayer
@@ -788,17 +820,20 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
         let scene = settings.smart && !manualExposure && !manualWhiteBalance ? self.scene : .general
         let intensity = settings.smart ? settings.lookIntensity : 0, enhanced = settings.enhanced
         let angle = Self.captureAngle(for: UIDevice.current.orientation)
+        let tuning = self.tuning, started = CACurrentMediaTime()
         if scene == .night && settings.format == .crispy {
             captureNight(look: look, settings: settings, angle: angle)
             return
         }
         sessionQueue.async {
-            let photoSettings = self.photoSettings(for: settings)
+            let photoSettings = self.photoSettings(for: settings, tuning: tuning)
             if let connection = self.photoOutput.connection(with: .video), connection.isVideoRotationAngleSupported(angle) {
                 connection.videoRotationAngle = angle
             }
             self.pendingLock.lock()
-            self.pending[photoSettings.uniqueID] = (settings.format, look, settings.keepRAW, scene, intensity, enhanced)
+            self.pending[photoSettings.uniqueID] = PendingShot(format: settings.format, look: look, keepRAW: settings.keepRAW,
+                                                               scene: scene, intensity: intensity, enhanced: enhanced,
+                                                               tuning: tuning, started: started)
             self.pendingLock.unlock()
             self.photoOutput.capturePhoto(with: photoSettings, delegate: self)
         }
@@ -822,7 +857,7 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
 
     /// Takes the next frame of a night shot. Session queue only.
     private func captureNightFrame(_ job: NightJob) {
-        let frame = photoSettings(for: job.settings)
+        let frame = photoSettings(for: job.settings, tuning: nil)
         pendingLock.lock()
         nightJobs[frame.uniqueID] = job
         pendingLock.unlock()
@@ -830,12 +865,15 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
     }
 
     /// Builds capture settings, falling back to a processed HEIF when a RAW format isn't available.
-    private func photoSettings(for settings: CameraSettings) -> AVCapturePhotoSettings {
+    private func photoSettings(for settings: CameraSettings, tuning: CaptureTuning?) -> AVCapturePhotoSettings {
         let raws = photoOutput.availableRawPhotoPixelFormatTypes
         let proRAW = raws.first { AVCapturePhotoOutput.isAppleProRAWPixelFormat($0) }
         let bayer = raws.first { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }
         let rawType: OSType? = switch settings.format {
-        case .crispy, .proRAW: proRAW ?? bayer
+        // Crispy develops ProRAW where the camera has it, otherwise Apple's fused photo gets the Crispy look.
+        // (A single-frame Bayer RAW would be noisier and smaller than either.)
+        case .crispy: tuning == nil ? (proRAW ?? bayer) : (tuning?.source == .proRAW ? proRAW : nil)
+        case .proRAW: proRAW ?? bayer
         case .bayerRAW: bayer ?? proRAW
         case .heif, .jpeg: nil
         }
@@ -849,6 +887,10 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
             let codecs = photoOutput.availablePhotoCodecTypes
             let chosen = codecs.contains(codec) ? codec : (codecs.first ?? .jpeg)
             result = AVCapturePhotoSettings(format: [AVVideoCodecKey: chosen])
+            isBayer = false
+        }
+        if !isBayer {
+            // Full multi-frame processing (Photonic Engine) for ProRAW and processed photos alike.
             let wanted: AVCapturePhotoOutput.QualityPrioritization = switch settings.processing {
             case .quality: .quality
             case .balanced: .balanced
@@ -856,10 +898,11 @@ final class CameraController: NSObject, ObservableObject, @unchecked Sendable {
             }
             let ceiling = photoOutput.maxPhotoQualityPrioritization
             result.photoQualityPrioritization = wanted.rawValue <= ceiling.rawValue ? wanted : ceiling
-            isBayer = false
-        }
-        if !isBayer {
-            result.maxPhotoDimensions = chosenDimensions(settings.megapixels)
+            if settings.format == .crispy, let tuning {
+                result.maxPhotoDimensions = chosenDimensions(tuning.captureMegapixels)
+            } else {
+                result.maxPhotoDimensions = chosenDimensions(settings.megapixels)
+            }
             let flash: AVCaptureDevice.FlashMode = switch settings.flash {
             case .off: .off
             case .auto: .auto
@@ -1030,13 +1073,16 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
             receiveNightFrame(night, data: error == nil ? photo.fileDataRepresentation() : nil)
             return
         }
-        let (format, look, keepRAW, scene, intensity, enhanced) = job
-            ?? (PhotoFormat.crispy, Look.natural, false, SmartScene.general, Float(1), true)
+        let shot = job ?? PendingShot(format: .crispy, look: .natural, keepRAW: false, scene: .general, intensity: 1, enhanced: true,
+                                      tuning: tuning, started: CACurrentMediaTime())
+        let format = shot.format, look = shot.look, keepRAW = shot.keepRAW, scene = shot.scene
+        let intensity = shot.intensity, enhanced = shot.enhanced
         guard error == nil, let data = photo.fileDataRepresentation() else {
             finishCapture(thumbnail: nil, message: "That shot didn't come through. Try again.")
             return
         }
         let isRaw = photo.isRawPhoto
+        let captured = CACurrentMediaTime() - shot.started
         // The thumbnail already came from the viewfinder; develop and save behind the scenes, on low GPU priority
         // so the live picture never stalls.
         DispatchQueue.main.async { self.developing += 1 }
@@ -1051,12 +1097,27 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
                     }
                     return
                 }
-                let processed = try autoreleasepool { try isRaw ? RawDeveloper.develop(data, look: look, scene: scene, intensity: intensity, enhanced: enhanced) : data }
-                if isRaw, let developed = RawDeveloper.thumbnail(processed, fast: true) {
-                    DispatchQueue.main.async { self.lastThumbnail = UIImage(cgImage: developed) }
+                let developStart = CACurrentMediaTime()
+                let processed: Data = try autoreleasepool {
+                    if isRaw {
+                        return try RawDeveloper.develop(data, look: look, scene: scene, intensity: intensity, enhanced: enhanced,
+                                                        scale: shot.tuning.scaleFactor)
+                    }
+                    if format == .crispy {
+                        return try RawDeveloper.developProcessed(data, look: look, scene: scene, intensity: intensity, enhanced: enhanced)
+                    }
+                    return data
                 }
+                let developed = CACurrentMediaTime() - developStart
+                if isRaw || format == .crispy, let thumb = RawDeveloper.thumbnail(processed, fast: true) {
+                    DispatchQueue.main.async { self.lastThumbnail = UIImage(cgImage: thumb) }
+                }
+                let saveStart = CACurrentMediaTime()
                 PhotoSaver.save(processed, type: nil, raw: isRaw && keepRAW ? data : nil) { error in
-                    if let error { DispatchQueue.main.async { self.toast = error } }
+                    let timing = ShotTiming(captured: captured, developed: developed, saved: CACurrentMediaTime() - saveStart)
+                    DispatchQueue.main.async {
+                        if let error { self.toast = error } else { self.lastTiming = timing }
+                    }
                 }
             } catch {
                 DispatchQueue.main.async { self.toast = "Couldn't develop that photo." }
